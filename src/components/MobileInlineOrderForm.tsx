@@ -1,6 +1,18 @@
 import React from 'react';
-import { ShieldCheck, Truck, UserRound } from 'lucide-react';
+import { Headset, ShieldCheck, Truck, UserRound } from 'lucide-react';
 import { Button, Field, OptionChip, OptionGroup, fieldClass } from './ui/ds';
+import { couponApplies, couponDeliveryCharge, couponDiscount, couponLabel, currentCoupon } from '../utils/coupons';
+
+/** Coupon controls handed down from the shop (shared with the cart checkout). */
+export interface InlineCouponControls {
+  coupons: any[];
+  applied: any | null;
+  code: string;
+  setCode: (v: string) => void;
+  error: string;
+  apply: (items: any[]) => void;
+  remove: () => void;
+}
 
 /** Turns Bengali digits and +880 numbers into a plain 01XXXXXXXXX number. */
 export function normalizeTypedPhone(raw: string): string {
@@ -33,13 +45,15 @@ interface Props {
   onSubmit: (e: React.FormEvent) => void;
   isProcessing: boolean;
   wholesaleMismatch: boolean;
+  onSupportClick?: () => void;
+  coupon?: InlineCouponControls;
 }
 
 export default function MobileInlineOrderForm(props: Props) {
   const {
     product, qty, color, size, getProductPrice, getDeliveryCharge,
     name, setName, phone, setPhone, address, setAddress, area, setArea,
-    savedProfiles, selectSavedProfile, onSubmit, isProcessing, wholesaleMismatch,
+    savedProfiles, selectSavedProfile, onSubmit, isProcessing, wholesaleMismatch, onSupportClick, coupon,
   } = props;
 
   const [areaChosen, setAreaChosen] = React.useState(false);
@@ -60,12 +74,19 @@ export default function MobileInlineOrderForm(props: Props) {
   const quantity = Math.max(1, Number(qty) || 1);
   const unitPrice = Number(getProductPrice(product, quantity)) || 0;
   const subtotal = unitPrice * quantity;
+  const liveCoupon = coupon ? currentCoupon(coupon.coupons, coupon.applied) : null;
+  const couponLine = [{ product, quantity }];
+  // Delivery after the coupon (free delivery or a set charge), so the area buttons show it too
   const chargeFor = (a: Area) =>
-    Number(getDeliveryCharge([{ product, quantity, color, size }], a, null)) || 0;
+    couponDeliveryCharge(Number(getDeliveryCharge([{ product, quantity, color, size }], a, null)) || 0, liveCoupon, couponLine);
   const insideCharge = chargeFor('inside');
   const outsideCharge = chargeFor('outside');
   const delivery = areaChosen ? (area === 'inside' ? insideCharge : outsideCharge) : null;
-  const total = subtotal + (delivery ?? 0);
+  const couponCut = couponDiscount(couponLine, liveCoupon, () => unitPrice);
+  const couponFits = couponApplies(couponLine, liveCoupon);
+  const total = Math.max(0, subtotal + (delivery ?? 0) - couponCut);
+  const [couponOpen, setCouponOpen] = React.useState(false);
+  const applyCoupon = () => coupon?.apply([{ product, quantity, color, size }]);
 
   const otherProfiles = (Array.isArray(savedProfiles) ? savedProfiles : [])
     .filter((p) => p?.phone && p.phone !== phone)
@@ -96,16 +117,16 @@ export default function MobileInlineOrderForm(props: Props) {
     <section
       id="mobile-order-form"
       aria-labelledby="mobile-order-form-title"
-      className="md:hidden mt-6 rounded-2xl border border-gray-200 bg-white"
+      className="md:hidden mt-6 pt-5 border-t border-gray-200"
     >
-      <header className="px-4 pt-4">
+      <header>
         <h2 id="mobile-order-form-title" className="text-[16px] font-semibold text-secondary">
           অর্ডার করতে আপনার তথ্য দিন
         </h2>
         <p className="mt-0.5 text-[13px] text-gray-500">পণ্য হাতে পেয়ে টাকা দেবেন (ক্যাশ অন ডেলিভারি)</p>
       </header>
 
-      <form onSubmit={handleSubmit} noValidate autoComplete="on" className="p-4 flex flex-col gap-4">
+      <form onSubmit={handleSubmit} noValidate autoComplete="on" className="pt-4 flex flex-col gap-4">
         {otherProfiles.length > 0 && (
           <div className="flex flex-wrap gap-2">
             {otherProfiles.map((p) => (
@@ -195,6 +216,37 @@ export default function MobileInlineOrderForm(props: Props) {
           )}
         </div>
 
+        {coupon && !liveCoupon && (
+          couponOpen ? (
+            <div>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  aria-label="কুপন কোড"
+                  value={coupon.code}
+                  onChange={(e) => coupon.setCode(e.target.value.toUpperCase())}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      applyCoupon();
+                    }
+                  }}
+                  placeholder="কুপন কোড লিখুন"
+                  className={`${fieldClass} flex-1 uppercase tracking-wider`}
+                />
+                <button type="button" onClick={applyCoupon} className="h-12 px-4 rounded-xl bg-gray-900 text-white text-[14px] font-semibold shrink-0">
+                  প্রয়োগ করুন
+                </button>
+              </div>
+              {coupon.error && <p className="mt-1.5 text-[12px] font-semibold text-primary">{coupon.error}</p>}
+            </div>
+          ) : (
+            <button type="button" onClick={() => setCouponOpen(true)} className="text-[13px] font-semibold text-gray-700 underline underline-offset-2">
+              কুপন কোড আছে?
+            </button>
+          )
+        )}
+
         <dl className="rounded-xl bg-gray-50 px-3.5 py-3 text-[14px]">
           <div className="flex justify-between text-gray-600">
             <dt>পণ্যের দাম{quantity > 1 ? ` (${quantity}টি)` : ''}</dt>
@@ -206,6 +258,15 @@ export default function MobileInlineOrderForm(props: Props) {
               {delivery === null ? 'এরিয়া বাছুন' : delivery > 0 ? money(delivery) : 'ফ্রি'}
             </dd>
           </div>
+          {liveCoupon && (
+            <div className="mt-1.5 flex justify-between items-center text-green-700">
+              <dt className="flex items-center gap-1.5">
+                কুপন ({liveCoupon.code} · {couponLabel(liveCoupon)})
+                <button type="button" onClick={coupon?.remove} aria-label="কুপন বাদ দিন" className="w-5 h-5 rounded-full bg-white text-gray-500 flex items-center justify-center text-[12px] leading-none">×</button>
+              </dt>
+              <dd className="font-semibold shrink-0">{couponCut > 0 ? `−${money(couponCut)}` : couponFits ? 'প্রযোজ্য ✓' : 'এই পণ্যে প্রযোজ্য নয়'}</dd>
+            </div>
+          )}
           <div className="mt-2 flex justify-between border-t border-gray-200 pt-2">
             <dt className="font-semibold text-gray-900">মোট</dt>
             <dd className="text-[16px] font-bold text-gray-900">{money(total)}</dd>
@@ -220,6 +281,12 @@ export default function MobileInlineOrderForm(props: Props) {
           <span className="inline-flex items-center gap-1"><ShieldCheck size={13} /> অগ্রিম টাকা লাগবে না</span>
           <span className="inline-flex items-center gap-1"><Truck size={13} /> সারা দেশে ডেলিভারি</span>
         </div>
+
+        {onSupportClick && (
+          <button type="button" onClick={onSupportClick} className="mx-auto inline-flex items-center gap-1.5 h-9 px-3 text-[13px] font-semibold text-secondary hover:underline">
+            <Headset size={15} /> প্রশ্ন আছে? আমাদের সাথে চ্যাট করুন
+          </button>
+        )}
       </form>
     </section>
   );

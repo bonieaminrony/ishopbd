@@ -2,6 +2,13 @@
 /**
  * i SHOP BD - Real-Time Traffic Visit Tracking Endpoint (PHP Parity)
  * Receives visitor hits and stores real-time streaming buffers for Admin Analytics & Active Shoppers.
+ *
+ * kind = "visit"        a page load (counted in the daily totals)
+ * kind = "product_view" a product was opened (daily click counters)
+ * kind = "ping"         the visitor still has the site open (only keeps them "on the site now")
+ *
+ * Every file is updated under a lock: two visitors arriving at the same moment used to read a
+ * half-written file, start from an empty list and wipe the live numbers.
  */
 
 require_once __DIR__ . '/_marketing_lib.php';
@@ -21,6 +28,13 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 
 header('Content-Type: application/json; charset=UTF-8');
 header('Cache-Control: no-cache, no-store, must-revalidate');
+
+// Crawlers and link previews are not people
+$ua = (string)($_SERVER['HTTP_USER_AGENT'] ?? '');
+if ($ua === '' || preg_match('/bot|crawl|spider|slurp|preview|facebookexternalhit|headless|lighthouse|pagespeed|curl|wget|python|axios|node-fetch/i', $ua)) {
+    echo json_encode(['success' => true, 'skipped' => 'bot']);
+    exit(0);
+}
 
 $input = json_decode(file_get_contents('php://input'), true);
 if (!is_array($input)) {
@@ -49,12 +63,69 @@ $device = ($input['device'] ?? '') === 'mobile' ? 'mobile' : 'desktop';
 $inApp = !empty($input['inAppBrowser']) ? substr((string)$input['inAppBrowser'], 0, 30) : null;
 $isUnique = !empty($input['isUnique']);
 $referrer = substr((string)($input['referrer'] ?? ''), 0, 150);
-// "visit" = a page load, "product_view" = a product was opened (used for the click column per source)
-$kind = (($input['kind'] ?? 'visit') === 'product_view') ? 'product_view' : 'visit';
+$rawKind = (string)($input['kind'] ?? 'visit');
+$kind = in_array($rawKind, ['visit', 'product_view', 'ping'], true) ? $rawKind : 'visit';
 // Anonymous random id kept in the visitor's browser: lets us count PEOPLE instead of guessing from IPs
 $visitorId = preg_replace('/[^a-zA-Z0-9_-]/', '', substr((string)($input['visitorId'] ?? ''), 0, 40));
 
-$nowMs = round(microtime(true) * 1000);
+// The admin's own screens are not shop visits
+if (preg_match('#^/(dashboard|admin)(/|$)#', $path)) {
+    echo json_encode(['success' => true, 'skipped' => 'admin']);
+    exit(0);
+}
+
+$nowMs = (int)round(microtime(true) * 1000);
+
+/** Read a JSON file, change it and write it back while holding an exclusive lock. */
+function trafficUpdateJson($file, callable $change) {
+    $fp = @fopen($file, 'c+');
+    if (!$fp) return false;
+    if (!flock($fp, LOCK_EX)) { fclose($fp); return false; }
+    $raw = stream_get_contents($fp);
+    $data = $raw ? json_decode($raw, true) : [];
+    if ($raw && !is_array($data)) {
+        // Unreadable file: leave it alone rather than replacing it with an almost empty one
+        flock($fp, LOCK_UN);
+        fclose($fp);
+        return false;
+    }
+    $next = $change(is_array($data) ? $data : []);
+    $json = json_encode($next, JSON_UNESCAPED_SLASHES);
+    if ($json !== false) {
+        ftruncate($fp, 0);
+        rewind($fp);
+        fwrite($fp, $json);
+        fflush($fp);
+    }
+    flock($fp, LOCK_UN);
+    fclose($fp);
+    return true;
+}
+
+// 1. Who has the site open: one line per person with the last time we heard from them (kept 24h)
+if ($visitorId !== '') {
+    trafficUpdateJson(__DIR__ . '/traffic_presence.json', function ($people) use ($visitorId, $nowMs, $cleanSource, $device, $path, $kind) {
+        $prev = $people[$visitorId] ?? null;
+        $people[$visitorId] = [
+            't' => $nowMs,
+            // keep where they first came from today; pings carry no fresh source
+            's' => ($kind === 'ping' && $prev) ? ($prev['s'] ?? $cleanSource) : $cleanSource,
+            'd' => $device,
+            'p' => $path,
+            'f' => $prev && ($prev['f'] ?? 0) > $nowMs - 24 * 3600 * 1000 ? $prev['f'] : $nowMs,
+        ];
+        $cut = $nowMs - 24 * 3600 * 1000;
+        foreach ($people as $id => $p) {
+            if (!is_array($p) || ($p['t'] ?? 0) < $cut) unset($people[$id]);
+        }
+        return $people;
+    });
+}
+
+if ($kind === 'ping') {
+    echo json_encode(['success' => true]);
+    exit(0);
+}
 
 $visitEntry = [
     'id' => bin2hex(random_bytes(4)),
@@ -69,117 +140,66 @@ $visitEntry = [
     'visitorId' => $visitorId
 ];
 
-// 1. Maintain Rolling Recent Visits Buffer (Traffic Activity Stream)
-$bufferFile = __DIR__ . '/traffic_visits_buffer.json';
-$visits = [];
-if (file_exists($bufferFile)) {
-    $raw = @file_get_contents($bufferFile);
-    if ($raw) {
-        $decoded = json_decode($raw, true);
-        if (is_array($decoded)) $visits = $decoded;
+// 2. Rolling recent visits buffer (activity stream): last 48 hours, at most 5000 entries
+trafficUpdateJson(__DIR__ . '/traffic_visits_buffer.json', function ($visits) use ($visitEntry, $nowMs) {
+    array_unshift($visits, $visitEntry);
+    $cutoffMs = $nowMs - (48 * 3600 * 1000);
+    $kept = [];
+    foreach ($visits as $v) {
+        if (isset($v['timestamp']) && $v['timestamp'] >= $cutoffMs) {
+            $kept[] = $v;
+            if (count($kept) >= 5000) break;
+        }
     }
-}
+    return $kept;
+});
 
-array_unshift($visits, $visitEntry);
-
-// Retain last 48 hours or at most 5000 entries (500 was too few: busy hours fell out of the 60-minute count)
-$cutoffMs = $nowMs - (48 * 3600 * 1000);
-$filteredVisits = [];
-foreach ($visits as $v) {
-    if (isset($v['timestamp']) && $v['timestamp'] >= $cutoffMs) {
-        $filteredVisits[] = $v;
-        if (count($filteredVisits) >= 5000) break;
-    }
-}
-
-@file_put_contents($bufferFile, json_encode($filteredVisits, JSON_UNESCAPED_SLASHES), LOCK_EX);
-
-// 2. Maintain Daily Aggregates (Asia/Dhaka time)
+// 3. Daily aggregates (Asia/Dhaka time)
 date_default_timezone_set('Asia/Dhaka');
 $dhakaDate = date('Y-m-d');
 $dhakaHour = (int)date('G'); // 0-23
 $dhakaDayOfWeek = date('D');
 
-$dailyFile = __DIR__ . '/traffic_daily_cache.json';
-$dailyData = [];
-if (file_exists($dailyFile)) {
-    $rawDaily = @file_get_contents($dailyFile);
-    if ($rawDaily) {
-        $dec = json_decode($rawDaily, true);
-        if (is_array($dec)) $dailyData = $dec;
+trafficUpdateJson(__DIR__ . '/traffic_daily_cache.json', function ($dailyData) use ($dhakaDate, $dhakaHour, $dhakaDayOfWeek, $kind, $cleanSource, $device, $isUnique) {
+    if (!isset($dailyData[$dhakaDate])) {
+        $dailyData[$dhakaDate] = [
+            'date' => $dhakaDate,
+            'dayOfWeek' => $dhakaDayOfWeek,
+            'totalVisits' => 0,
+            'uniqueVisitors' => 0,
+            'sources' => ['direct' => 0, 'facebook' => 0, 'youtube' => 0, 'tiktok' => 0, 'google' => 0, 'other' => 0],
+            'hourly' => array_fill(0, 24, 0),
+            'devices' => ['mobile' => 0, 'desktop' => 0],
+            'updatedAt' => date('c')
+        ];
     }
-}
+    $day = $dailyData[$dhakaDate];
 
-if (!isset($dailyData[$dhakaDate])) {
-    $dailyData[$dhakaDate] = [
-        'date' => $dhakaDate,
-        'dayOfWeek' => $dhakaDayOfWeek,
-        'totalVisits' => 0,
-        'uniqueVisitors' => 0,
-        'sources' => [
-            'direct' => 0,
-            'facebook' => 0,
-            'youtube' => 0,
-            'tiktok' => 0,
-            'google' => 0,
-            'other' => 0
-        ],
-        'hourly' => array_fill(0, 24, 0),
-        'devices' => [
-            'mobile' => 0,
-            'desktop' => 0
-        ],
-        'updatedAt' => date('c')
-    ];
-}
-
-$day = &$dailyData[$dhakaDate];
-if ($kind === 'product_view') {
-    // Product opened: counted separately, it is not a new visit
-    $day['productViews'] = ($day['productViews'] ?? 0) + 1;
-    if (!isset($day['productViewsBySource']) || !is_array($day['productViewsBySource'])) $day['productViewsBySource'] = [];
-    $day['productViewsBySource'][$cleanSource] = ($day['productViewsBySource'][$cleanSource] ?? 0) + 1;
+    if ($kind === 'product_view') {
+        // Product opened: counted separately, it is not a new visit
+        $day['productViews'] = ($day['productViews'] ?? 0) + 1;
+        if (!isset($day['productViewsBySource']) || !is_array($day['productViewsBySource'])) $day['productViewsBySource'] = [];
+        $day['productViewsBySource'][$cleanSource] = ($day['productViewsBySource'][$cleanSource] ?? 0) + 1;
+    } else {
+        $day['totalVisits'] = ($day['totalVisits'] ?? 0) + 1;
+        $day['sources'][$cleanSource] = ($day['sources'][$cleanSource] ?? 0) + 1;
+        $day['hourly'][$dhakaHour] = ($day['hourly'][$dhakaHour] ?? 0) + 1;
+        $day['devices'][$device] = ($day['devices'][$device] ?? 0) + 1;
+        if ($isUnique) {
+            $day['uniqueVisitors'] = ($day['uniqueVisitors'] ?? 0) + 1;
+            if (!isset($day['uniqueBySource']) || !is_array($day['uniqueBySource'])) $day['uniqueBySource'] = [];
+            $day['uniqueBySource'][$cleanSource] = ($day['uniqueBySource'][$cleanSource] ?? 0) + 1;
+        }
+    }
     $day['updatedAt'] = date('c');
-    unset($day);
-    if (count($dailyData) > 60) { krsort($dailyData); $dailyData = array_slice($dailyData, 0, 60, true); }
-    @file_put_contents($dailyFile, json_encode($dailyData, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), LOCK_EX);
-    echo json_encode(['success' => true]);
-    exit(0);
-}
-unset($day);
+    $dailyData[$dhakaDate] = $day;
 
-$dailyData[$dhakaDate]['totalVisits']++;
-if (!isset($dailyData[$dhakaDate]['sources'][$cleanSource])) {
-    $dailyData[$dhakaDate]['sources'][$cleanSource] = 0;
-}
-$dailyData[$dhakaDate]['sources'][$cleanSource]++;
-
-if (!isset($dailyData[$dhakaDate]['hourly'][$dhakaHour])) {
-    $dailyData[$dhakaDate]['hourly'][$dhakaHour] = 0;
-}
-$dailyData[$dhakaDate]['hourly'][$dhakaHour]++;
-
-if (!isset($dailyData[$dhakaDate]['devices'][$device])) {
-    $dailyData[$dhakaDate]['devices'][$device] = 0;
-}
-$dailyData[$dhakaDate]['devices'][$device]++;
-
-if ($isUnique) {
-    $dailyData[$dhakaDate]['uniqueVisitors']++;
-    // Visitors (people) per source
-    if (!isset($dailyData[$dhakaDate]['uniqueBySource']) || !is_array($dailyData[$dhakaDate]['uniqueBySource'])) {
-        $dailyData[$dhakaDate]['uniqueBySource'] = [];
+    // Keep the last 60 days
+    if (count($dailyData) > 60) {
+        krsort($dailyData);
+        $dailyData = array_slice($dailyData, 0, 60, true);
     }
-    $dailyData[$dhakaDate]['uniqueBySource'][$cleanSource] = ($dailyData[$dhakaDate]['uniqueBySource'][$cleanSource] ?? 0) + 1;
-}
-$dailyData[$dhakaDate]['updatedAt'] = date('c');
-
-// Prune daily cache older than 60 days
-if (count($dailyData) > 60) {
-    krsort($dailyData);
-    $dailyData = array_slice($dailyData, 0, 60, true);
-}
-
-@file_put_contents($dailyFile, json_encode($dailyData, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), LOCK_EX);
+    return $dailyData;
+});
 
 echo json_encode(['success' => true]);

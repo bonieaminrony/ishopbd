@@ -4,6 +4,7 @@ import { collection, addDoc, deleteDoc, doc, updateDoc, serverTimestamp, Timesta
 import { db } from '../lib/firebase';
 import { Expense } from '../types';
 import { formatEnglishDateTime } from '../utils/helpers';
+import ProductCostsPanel from './admin/ProductCostsPanel';
 
 interface ProfitAnalysisProps {
   orderHistory: any[];
@@ -19,7 +20,7 @@ export default function ProfitAnalysis({ orderHistory, products, expenses }: Pro
   const [selectedPeriod, setSelectedPeriod] = useState<string>('all');
   const [isDownloadDropdownOpen, setIsDownloadDropdownOpen] = useState(false);
   const downloadDropdownRef = useRef<HTMLDivElement>(null);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'orders' | 'expenses'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'orders' | 'expenses' | 'products'>('dashboard');
 
   useEffect(() => {
     const handleClickOutside = (event: any) => {
@@ -201,6 +202,7 @@ export default function ProfitAnalysis({ orderHistory, products, expenses }: Pro
           itemIndex: itemIndex,
           rawOrder: order,
           orderId: order.orderId || '-',
+          productId: productId ? String(productId) : undefined,
           date: formatEnglishDateTime(order.date || order.createdAt),
           productName: productName,
           quantity: qty,
@@ -525,13 +527,15 @@ export default function ProfitAnalysis({ orderHistory, products, expenses }: Pro
       <div className="w-full space-y-6">
         
         {/* Actions Bar: Month Selector & Export */}
-        <div className="flex flex-col md:flex-row justify-between items-center gap-4 bg-white p-4 rounded-2xl shadow-sm border border-gray-100">
-          <div className="flex items-center gap-3 w-full md:w-auto">
-            <label className="font-bold text-gray-700 whitespace-nowrap">Select Time Period:</label>
+        <div className="flex flex-row justify-between items-center gap-2 md:gap-4 bg-white p-3 md:p-4 rounded-2xl shadow-sm border border-gray-100">
+          <div className="flex items-center gap-3 flex-1 min-w-0 md:flex-none md:w-auto">
+            <label htmlFor="profit-period" className="hidden md:block font-bold text-gray-700 whitespace-nowrap">Select Time Period:</label>
             <select
+              id="profit-period"
+              aria-label="Time period"
               value={selectedPeriod}
               onChange={(e) => setSelectedPeriod(e.target.value)}
-              className="w-full md:w-auto p-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-gray-500 font-bold bg-gray-50 text-gray-800 outline-none"
+              className="w-full md:w-auto p-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-gray-500 font-bold text-sm md:text-base bg-gray-50 text-gray-800 outline-none"
             >
               <option value="all">All Time</option>
               <optgroup label="Weekly">
@@ -553,12 +557,12 @@ export default function ProfitAnalysis({ orderHistory, products, expenses }: Pro
               </optgroup>
             </select>
           </div>
-          <div className="relative w-full md:w-auto" ref={downloadDropdownRef}>
+          <div className="relative shrink-0" ref={downloadDropdownRef}>
             <button
               onClick={() => setIsDownloadDropdownOpen(!isDownloadDropdownOpen)}
-              className="w-full md:w-auto px-5 py-2.5 bg-[#107c41] text-white font-bold rounded-xl hover:bg-[#0c5e31] transition-colors flex items-center justify-center gap-2 shadow-sm shadow-[#107c41]/20 active:scale-95 cursor-pointer"
+              className="px-3.5 md:px-5 py-2.5 bg-[#107c41] text-white text-sm md:text-base font-bold rounded-xl hover:bg-[#0c5e31] transition-colors flex items-center justify-center gap-1.5 md:gap-2 shadow-sm shadow-[#107c41]/20 active:scale-95 cursor-pointer"
             >
-              <Download size={18} /> Download Excel <ChevronDown size={14} />
+              <Download size={18} /> <span className="md:hidden">Excel</span><span className="hidden md:inline">Download Excel</span> <ChevronDown size={14} />
             </button>
             {isDownloadDropdownOpen && (
               <div className="absolute right-0 mt-2 w-56 bg-white border border-gray-100 rounded-xl shadow-xl z-[999] py-1.5 animate-in fade-in slide-in-from-top-2 duration-200">
@@ -614,84 +618,99 @@ export default function ProfitAnalysis({ orderHistory, products, expenses }: Pro
         </div>
 
         {/* Header Summary */}
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-          <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100 flex items-center gap-4">
-            <div className="w-12 h-12 bg-blue-50 text-blue-500 rounded-full flex items-center justify-center">
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5 md:gap-4">
+          <div className="bg-white p-3.5 md:p-6 rounded-2xl shadow-sm border border-gray-100 flex flex-col items-start md:flex-row md:items-center gap-2 md:gap-4 min-w-0">
+            <div className="w-9 h-9 md:w-12 md:h-12 shrink-0 bg-blue-50 text-blue-500 rounded-full flex items-center justify-center [&>svg]:w-[18px] [&>svg]:h-[18px] md:[&>svg]:w-6 md:[&>svg]:h-6">
               <DollarSign size={24} />
             </div>
             <div>
-              <p className="text-sm font-bold text-gray-500 uppercase">Total Sales</p>
-              <p className="text-2xl font-bold text-gray-900">৳{summary.totalSales.toLocaleString()}</p>
+              <p className="text-[11px] md:text-sm font-bold text-gray-500 uppercase leading-tight">Total Sales</p>
+              <p className="text-lg md:text-2xl font-bold text-gray-900 truncate max-w-full">৳{summary.totalSales.toLocaleString()}</p>
             </div>
           </div>
-          <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100 flex items-center gap-4">
-            <div className="w-12 h-12 bg-orange-50 text-orange-500 rounded-full flex items-center justify-center">
+          <div className="bg-white p-3.5 md:p-6 rounded-2xl shadow-sm border border-gray-100 flex flex-col items-start md:flex-row md:items-center gap-2 md:gap-4 min-w-0">
+            <div className="w-9 h-9 md:w-12 md:h-12 shrink-0 bg-orange-50 text-orange-500 rounded-full flex items-center justify-center [&>svg]:w-[18px] [&>svg]:h-[18px] md:[&>svg]:w-6 md:[&>svg]:h-6">
               <Activity size={24} />
             </div>
             <div>
-              <p className="text-sm font-bold text-gray-500 uppercase">Product Buying Cost</p>
-              <p className="text-2xl font-bold text-gray-900">৳{summary.totalCost.toLocaleString()}</p>
+              <p className="text-[11px] md:text-sm font-bold text-gray-500 uppercase leading-tight">Product Buying Cost</p>
+              <p className="text-lg md:text-2xl font-bold text-gray-900 truncate max-w-full">৳{summary.totalCost.toLocaleString()}</p>
             </div>
           </div>
-          <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100 flex items-center gap-4">
-            <div className="w-12 h-12 bg-green-50 text-green-500 rounded-full flex items-center justify-center">
+          <div className="bg-white p-3.5 md:p-6 rounded-2xl shadow-sm border border-gray-100 flex flex-col items-start md:flex-row md:items-center gap-2 md:gap-4 min-w-0">
+            <div className="w-9 h-9 md:w-12 md:h-12 shrink-0 bg-green-50 text-green-500 rounded-full flex items-center justify-center [&>svg]:w-[18px] [&>svg]:h-[18px] md:[&>svg]:w-6 md:[&>svg]:h-6">
               <TrendingUp size={24} />
             </div>
             <div>
-              <p className="text-sm font-bold text-gray-500 uppercase">Gross Profit</p>
-              <p className="text-2xl font-bold text-gray-900">৳{summary.grossProfit.toLocaleString()}</p>
+              <p className="text-[11px] md:text-sm font-bold text-gray-500 uppercase leading-tight">Gross Profit</p>
+              <p className="text-lg md:text-2xl font-bold text-gray-900 truncate max-w-full">৳{summary.grossProfit.toLocaleString()}</p>
             </div>
           </div>
-          <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100 flex items-center gap-4">
-            <div className="w-12 h-12 bg-red-50 text-red-500 rounded-full flex items-center justify-center">
+          <div className="bg-white p-3.5 md:p-6 rounded-2xl shadow-sm border border-gray-100 flex flex-col items-start md:flex-row md:items-center gap-2 md:gap-4 min-w-0">
+            <div className="w-9 h-9 md:w-12 md:h-12 shrink-0 bg-red-50 text-red-500 rounded-full flex items-center justify-center [&>svg]:w-[18px] [&>svg]:h-[18px] md:[&>svg]:w-6 md:[&>svg]:h-6">
               <Receipt size={24} />
             </div>
             <div>
-              <p className="text-sm font-bold text-gray-500 uppercase">Other Expenses</p>
-              <p className="text-2xl font-bold text-gray-900">৳{summary.totalExpenses.toLocaleString()}</p>
+              <p className="text-[11px] md:text-sm font-bold text-gray-500 uppercase leading-tight">Other Expenses</p>
+              <p className="text-lg md:text-2xl font-bold text-gray-900 truncate max-w-full">৳{summary.totalExpenses.toLocaleString()}</p>
             </div>
           </div>
-          <div className="bg-white p-6 rounded-2xl shadow-sm border border-indigo-200 flex items-center gap-4 ring-2 ring-indigo-50">
-            <div className="w-12 h-12 bg-indigo-100 text-indigo-600 rounded-full flex items-center justify-center">
+          <div className="bg-white p-3.5 md:p-6 rounded-2xl shadow-sm border border-indigo-200 flex flex-col items-start md:flex-row md:items-center gap-2 md:gap-4 ring-2 ring-indigo-50 min-w-0">
+            <div className="w-9 h-9 md:w-12 md:h-12 shrink-0 bg-indigo-100 text-indigo-600 rounded-full flex items-center justify-center [&>svg]:w-[18px] [&>svg]:h-[18px] md:[&>svg]:w-6 md:[&>svg]:h-6">
               <TrendingUp size={24} />
             </div>
             <div>
-              <p className="text-sm font-bold text-indigo-600 uppercase">Net Profit</p>
-              <p className="text-2xl font-bold text-indigo-900">৳{summary.netProfit.toLocaleString()}</p>
+              <p className="text-[11px] md:text-sm font-bold text-indigo-600 uppercase leading-tight">Net Profit</p>
+              <p className="text-lg md:text-2xl font-bold text-indigo-900 truncate max-w-full">৳{summary.netProfit.toLocaleString()}</p>
             </div>
           </div>
-          <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100 flex items-center gap-4">
-            <div className="w-12 h-12 bg-teal-50 text-teal-500 rounded-full flex items-center justify-center">
+          <div className="bg-white p-3.5 md:p-6 rounded-2xl shadow-sm border border-gray-100 flex flex-col items-start md:flex-row md:items-center gap-2 md:gap-4 min-w-0">
+            <div className="w-9 h-9 md:w-12 md:h-12 shrink-0 bg-teal-50 text-teal-500 rounded-full flex items-center justify-center [&>svg]:w-[18px] [&>svg]:h-[18px] md:[&>svg]:w-6 md:[&>svg]:h-6">
               <Package size={24} />
             </div>
             <div>
-              <p className="text-sm font-bold text-gray-500 uppercase">Total Items Sold</p>
-              <p className="text-2xl font-bold text-gray-900">{summary.totalItemsSold.toLocaleString()} pcs</p>
+              <p className="text-[11px] md:text-sm font-bold text-gray-500 uppercase leading-tight">Total Items Sold</p>
+              <p className="text-lg md:text-2xl font-bold text-gray-900 truncate max-w-full">{summary.totalItemsSold.toLocaleString()} pcs</p>
             </div>
           </div>
         </div>
 
         {/* Tabs Navigation */}
-        <div className="flex items-center gap-2 bg-white p-2 rounded-2xl shadow-sm border border-gray-100 my-6">
+        <div className="flex items-center gap-1.5 md:gap-2 bg-white p-1.5 md:p-2 rounded-2xl shadow-sm border border-gray-100 my-4 md:my-6 overflow-x-auto no-scrollbar">
           <button
             onClick={() => setActiveTab('dashboard')}
-            className={`flex-1 py-3 px-4 rounded-xl text-sm font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${activeTab === 'dashboard' ? 'bg-[#4f46e5]/10 text-[#4f46e5] shadow-sm' : 'text-gray-500 hover:bg-gray-50 hover:text-gray-900'}`}
+            className={`md:flex-1 shrink-0 whitespace-nowrap py-2.5 md:py-3 px-3 md:px-4 rounded-xl text-xs md:text-sm font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${activeTab === 'dashboard' ? 'bg-[#4f46e5]/10 text-[#4f46e5] shadow-sm' : 'text-gray-500 hover:bg-gray-50 hover:text-gray-900'}`}
           >
             <Activity size={18} /> Graphical Dashboard
           </button>
           <button
             onClick={() => setActiveTab('orders')}
-            className={`flex-1 py-3 px-4 rounded-xl text-sm font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${activeTab === 'orders' ? 'bg-[#4f46e5]/10 text-[#4f46e5] shadow-sm' : 'text-gray-500 hover:bg-gray-50 hover:text-gray-900'}`}
+            className={`md:flex-1 shrink-0 whitespace-nowrap py-2.5 md:py-3 px-3 md:px-4 rounded-xl text-xs md:text-sm font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${activeTab === 'orders' ? 'bg-[#4f46e5]/10 text-[#4f46e5] shadow-sm' : 'text-gray-500 hover:bg-gray-50 hover:text-gray-900'}`}
           >
             <Package size={18} /> Order & Profit Breakdown
           </button>
           <button
             onClick={() => setActiveTab('expenses')}
-            className={`flex-1 py-3 px-4 rounded-xl text-sm font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${activeTab === 'expenses' ? 'bg-[#4f46e5]/10 text-[#4f46e5] shadow-sm' : 'text-gray-500 hover:bg-gray-50 hover:text-gray-900'}`}
+            className={`md:flex-1 shrink-0 whitespace-nowrap py-2.5 md:py-3 px-3 md:px-4 rounded-xl text-xs md:text-sm font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${activeTab === 'expenses' ? 'bg-[#4f46e5]/10 text-[#4f46e5] shadow-sm' : 'text-gray-500 hover:bg-gray-50 hover:text-gray-900'}`}
           >
             <Receipt size={18} /> Expenses & Offline Sales
           </button>
+          <button
+            onClick={() => setActiveTab('products')}
+            className={`md:flex-1 shrink-0 whitespace-nowrap py-2.5 md:py-3 px-3 md:px-4 rounded-xl text-xs md:text-sm font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${activeTab === 'products' ? 'bg-[#4f46e5]/10 text-[#4f46e5] shadow-sm' : 'text-gray-500 hover:bg-gray-50 hover:text-gray-900'}`}
+          >
+            <Package size={18} /> প্রোডাক্টের খরচ
+          </button>
         </div>
+
+        {activeTab === 'products' && (
+          <ProductCostsPanel
+            rows={tableData}
+            expenses={filteredExpensesList || []}
+            products={products || []}
+            periodLabel={selectedPeriod === 'all' ? 'সব সময়' : selectedPeriod === 'this_week' ? 'এই সপ্তাহ' : selectedPeriod === 'last_week' ? 'গত সপ্তাহ' : selectedPeriod.replace(/^(month|year)-/, '')}
+          />
+        )}
 
 
         {/* Dashboard Tab Content */}

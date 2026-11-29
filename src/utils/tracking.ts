@@ -1323,8 +1323,33 @@ export function trackProductView(productId: string): void {
 }
 
 let lastTrackedPath = "";
+// While the shop is open in a visible tab, tell the server once a minute so Analytics can show
+// who is on the site right now (a page load alone would drop readers after 5 minutes).
+let presenceStarted = false;
+const isAdminPath = () => /^\/(dashboard|admin)(\/|$)/.test(window.location.pathname);
+function sendPresencePing(): void {
+  if (document.visibilityState !== "visible" || isAdminPath()) return;
+  fetch("/api/track-visit", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ kind: "ping", path: window.location.pathname, visitorId: getAnonymousVisitorId() }),
+    keepalive: true,
+  }).catch(() => {});
+}
+function startPresencePing(): void {
+  if (presenceStarted) return;
+  presenceStarted = true;
+  window.setInterval(sendPresencePing, 60 * 1000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") sendPresencePing();
+  });
+}
+
 export function trackPlatformVisit(): void {
   if (typeof window === "undefined") return;
+  // The admin's own screens are not shop visits
+  if (isAdminPath()) return;
+  startPresencePing();
   const currentPath = window.location.pathname + window.location.search;
   if (lastTrackedPath === currentPath) return;
   lastTrackedPath = currentPath;

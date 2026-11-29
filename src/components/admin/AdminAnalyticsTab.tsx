@@ -32,7 +32,7 @@ export interface AdminAnalyticsTabProps {
   adminViewMode?: string;
 }
 
-type Timeframe = 'today' | 'yesterday' | '7days' | '28days' | 'this_month';
+type Timeframe = 'today' | 'yesterday' | '7days' | '28days' | 'this_month' | 'custom';
 
 const TIMEFRAMES: { id: Timeframe; label: string }[] = [
   { id: 'today', label: 'আজ' },
@@ -40,7 +40,25 @@ const TIMEFRAMES: { id: Timeframe; label: string }[] = [
   { id: '7days', label: '৭ দিন' },
   { id: '28days', label: '২৮ দিন' },
   { id: 'this_month', label: 'এই মাস' },
+  { id: 'custom', label: 'কাস্টম তারিখ' },
 ];
+
+// The chosen range is remembered on this device
+const RANGE_KEY = 'ishopbd_analytics_range';
+type SavedRange = { tf: Timeframe; from: string; to: string };
+const loadRange = (): SavedRange => {
+  const today = dhakaDay(new Date());
+  const fallback: SavedRange = { tf: 'today', from: today, to: today };
+  try {
+    const r = JSON.parse(localStorage.getItem(RANGE_KEY) || 'null');
+    if (r && TIMEFRAMES.some((t) => t.id === r.tf)) {
+      const ok = (d: any) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
+      return { tf: r.tf, from: ok(r.from) ? r.from : today, to: ok(r.to) ? r.to : today };
+    }
+  } catch {}
+  return fallback;
+};
+const MAX_CUSTOM_DAYS = 366;
 
 const SOURCES: { id: TrafficPlatform; name: string; icon: any; color: string }[] = [
   { id: 'facebook', name: 'Facebook', icon: Facebook, color: '#4f8cff' },
@@ -74,8 +92,22 @@ const orderDate = (o: any): Date | null => {
   const d = new Date(ts);
   return isNaN(d.getTime()) ? null : d;
 };
-const daysFor = (tf: Timeframe, now: Date): string[] => {
+const daysFor = (tf: Timeframe, now: Date, from?: string, to?: string): string[] => {
   const day = 24 * 3600 * 1000;
+  if (tf === 'custom' && from && to) {
+    const a = from <= to ? from : to;
+    const b = from <= to ? to : from;
+    const out: string[] = [];
+    let t = new Date(`${a}T12:00:00+06:00`).getTime();
+    while (out.length < MAX_CUSTOM_DAYS) {
+      const k = dhakaDay(new Date(t));
+      out.push(k);
+      if (k >= b) break;
+      t += day;
+    }
+    return out;
+  }
+  if (tf === 'custom') return [dhakaDay(now)];
   if (tf === 'today') return [dhakaDay(now)];
   if (tf === 'yesterday') return [dhakaDay(new Date(now.getTime() - day))];
   if (tf === '7days' || tf === '28days') {
@@ -113,7 +145,13 @@ const daySourceVisitors = (d: any, src: string) => {
 };
 
 export default function AdminAnalyticsTab({ orderHistory = [], onNavigateToOrders, onOpenOrder }: AdminAnalyticsTabProps) {
-  const [timeframe, setTimeframe] = useState<Timeframe>('today');
+  const [range, setRange] = useState<SavedRange>(loadRange);
+  const timeframe = range.tf;
+  useEffect(() => {
+    try {
+      localStorage.setItem(RANGE_KEY, JSON.stringify(range));
+    } catch {}
+  }, [range]);
   const [daily, setDaily] = useState<any[]>([]);
   const [recent, setRecent] = useState<any[]>([]);
   const [realtime, setRealtime] = useState<any>(null);
@@ -166,11 +204,11 @@ export default function AdminAnalyticsTab({ orderHistory = [], onNavigateToOrder
     return () => clearInterval(t);
   }, [refresh]);
 
-  useEffect(() => setOrdersShown(ORDERS_PAGE), [timeframe, sourceFilter, orderSearch]);
+  useEffect(() => setOrdersShown(ORDERS_PAGE), [timeframe, range.from, range.to, sourceFilter, orderSearch]);
 
   const data = useMemo(() => {
     const now = new Date();
-    const days = daysFor(timeframe, now);
+    const days = daysFor(timeframe, now, range.from, range.to);
     const prevDaysList = previousDays(days);
     const daySet = new Set(days);
     const prevSet = new Set(prevDaysList);
@@ -240,7 +278,7 @@ export default function AdminAnalyticsTab({ orderHistory = [], onNavigateToOrder
       trend,
       singleDay: days.length === 1,
     };
-  }, [daily, orderHistory, timeframe]);
+  }, [daily, orderHistory, timeframe, range.from, range.to]);
 
   const conversion = pct(data.ordersCount, data.visitors);
   const prevConversion = pct(data.prevOrdersCount, data.prevVisitors);
@@ -257,7 +295,15 @@ export default function AdminAnalyticsTab({ orderHistory = [], onNavigateToOrder
   }, [data.orders, sourceFilter, orderSearch]);
 
   const maxSourceVisitors = Math.max(1, ...data.sources.map((s) => s.visitors));
-  const tfLabel = TIMEFRAMES.find((t) => t.id === timeframe)?.label || '';
+  const shortDate = (k: string) =>
+    new Date(`${k}T12:00:00+06:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'Asia/Dhaka' });
+  const tfLabel =
+    timeframe === 'custom'
+      ? data.days.length === 1
+        ? shortDate(data.days[0])
+        : `${shortDate(data.days[0])} – ${shortDate(data.days[data.days.length - 1])}`
+      : TIMEFRAMES.find((t) => t.id === timeframe)?.label || '';
+  const todayKey = dhakaDay(new Date());
 
   return (
     <div className="space-y-4 pb-8">
@@ -268,22 +314,43 @@ export default function AdminAnalyticsTab({ orderHistory = [], onNavigateToOrder
           <p className="text-sm text-gray-500 mt-1">কতজন এলেন, কোথা থেকে এলেন, আর কতজন কিনলেন</p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          <div className="flex bg-gray-50 border border-gray-200 rounded-xl p-1" role="tablist" aria-label="Time range">
+          <select
+            value={timeframe}
+            onChange={(e) => {
+              const tf = e.target.value as Timeframe;
+              setRange((r) => ({ ...r, tf }));
+            }}
+            aria-label="সময়"
+            className="h-9 pl-3 pr-8 rounded-xl border border-gray-200 bg-white text-gray-900 text-xs font-bold outline-none focus:ring-2 focus:ring-gray-300 cursor-pointer"
+          >
             {TIMEFRAMES.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                role="tab"
-                aria-selected={timeframe === t.id}
-                onClick={() => setTimeframe(t.id)}
-                className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
-                  timeframe === t.id ? 'bg-primary text-white' : 'text-gray-500 hover:text-gray-900'
-                }`}
-              >
+              <option key={t.id} value={t.id}>
                 {t.label}
-              </button>
+              </option>
             ))}
-          </div>
+          </select>
+          {timeframe === 'custom' && (
+            <div className="flex items-center gap-1.5">
+              <input
+                type="date"
+                aria-label="শুরুর তারিখ"
+                value={range.from}
+                max={todayKey}
+                onChange={(e) => e.target.value && setRange((r) => ({ ...r, from: e.target.value }))}
+                className="h-9 px-2 rounded-xl border border-gray-200 bg-white text-gray-900 text-xs font-bold outline-none focus:ring-2 focus:ring-gray-300"
+              />
+              <span className="text-xs text-gray-400">থেকে</span>
+              <input
+                type="date"
+                aria-label="শেষ তারিখ"
+                value={range.to}
+                min={range.from}
+                max={todayKey}
+                onChange={(e) => e.target.value && setRange((r) => ({ ...r, to: e.target.value }))}
+                className="h-9 px-2 rounded-xl border border-gray-200 bg-white text-gray-900 text-xs font-bold outline-none focus:ring-2 focus:ring-gray-300"
+              />
+            </div>
+          )}
           <button
             type="button"
             onClick={refresh}
@@ -544,19 +611,19 @@ export default function AdminAnalyticsTab({ orderHistory = [], onNavigateToOrder
         {recent.length === 0 ? (
           <p className="text-sm text-gray-500">নতুন কেউ সাইটে এলে এখানে দেখা যাবে।</p>
         ) : (
-          <div className="grid sm:grid-cols-2 gap-x-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 min-w-0">
             {recent.slice(0, 12).map((v: any, i: number) => {
               const src = SOURCE_BY_ID[v.source] || SOURCE_BY_ID.other;
               return (
-                <div key={v.id || i} className="flex items-center gap-2.5 py-2 border-b border-gray-100 text-xs">
+                <div key={v.id || i} className="flex items-center gap-2.5 py-2 border-b border-gray-100 text-xs min-w-0">
                   <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: src.color }} />
                   <span className="font-bold text-gray-800 w-16 shrink-0">{src.name}</span>
-                  <span className="text-gray-500 truncate flex-1">
+                  <span className="text-gray-500 truncate flex-1 min-w-0">
                     {v.kind === 'product_view' ? 'প্রোডাক্ট দেখেছেন · ' : ''}
                     {v.path || '/'}
                   </span>
                   {v.device === 'mobile' ? <Smartphone size={12} className="text-gray-400 shrink-0" /> : <Monitor size={12} className="text-gray-400 shrink-0" />}
-                  <span className="text-gray-400 shrink-0 w-24 text-right">{v.timestamp ? timeAgo(v.timestamp) : ''}</span>
+                  <span className="text-gray-400 shrink-0 text-right whitespace-nowrap">{v.timestamp ? timeAgo(v.timestamp) : ''}</span>
                 </div>
               );
             })}

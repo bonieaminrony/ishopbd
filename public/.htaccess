@@ -47,6 +47,9 @@ AddCharset UTF-8 .html .css .js .json .xml .php .svg .webmanifest
   RewriteRule ^api/track-event$ api/track-event.php [L]
   RewriteRule ^api/track-visit$ api/track-visit.php [L,QSA]
   RewriteRule ^api/admin/traffic-stats$ api/traffic-stats.php [L,QSA]
+  RewriteRule ^api/reward-points$ api/reward-points.php [L]
+  RewriteRule ^api/check-coupon$ api/check-coupon.php [L]
+  RewriteRule ^api/generate-product-tags$ api/generate-product-tags.php [L]
   RewriteRule ^api/admin/courier/sync-all$ api/courier-sync.php?action=sync-all [L,QSA]
   RewriteRule ^api/admin/courier/sync/([^/]+)$ api/courier-sync.php?action=sync-one&orderId=$1 [L,QSA]
   RewriteRule ^api/courier/webhook/steadfast$ api/courier-sync.php?action=webhook [L,QSA]
@@ -154,14 +157,14 @@ AddCharset UTF-8 .html .css .js .json .xml .php .svg .webmanifest
 </FilesMatch>
 
 # Allow only the specific API and entry PHP files
-<FilesMatch "^(index|app|products|invalidate-product-cache|banners|invalidate-banner-cache|send-sms|send-bulk-sms|send-push|confirm-order|send-email|product-image|chat|ai-search|steadfast-bulk|steadfast-status|steadfast-fraud|verify-admin|test_dns|auth-proxy|ping|marketing|track-event|courier-sync|llms|merchant-feed|sitemap)\.php$">
+<FilesMatch "^(index|app|products|invalidate-product-cache|banners|invalidate-banner-cache|send-sms|send-bulk-sms|send-push|confirm-order|send-email|product-image|chat|ai-search|steadfast-bulk|steadfast-status|steadfast-fraud|verify-admin|test_dns|auth-proxy|ping|marketing|track-event|track-visit|traffic-stats|reward-points|generate-product-tags|check-coupon|courier-sync|llms|merchant-feed|sitemap)\.php$">
   <IfModule mod_authz_core.c>
     Require all granted
   </IfModule>
 </FilesMatch>
 
-# Block web access to service-account.json, sensitive credentials, and cache JSON files
-<FilesMatch ".*(service-account|products_cache|banners_cache|\.env).*">
+# Block web access to service-account.json, sensitive credentials, cache JSON files and the visit logs (traffic_*.json)
+<FilesMatch ".*(service-account|products_cache|banners_cache|traffic_|\.env).*">
   <IfModule mod_authz_core.c>
     Require all denied
   </IfModule>

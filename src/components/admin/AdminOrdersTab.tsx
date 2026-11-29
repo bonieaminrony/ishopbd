@@ -1,7 +1,14 @@
 import React from 'react';
+import { PaymentBadge } from './PaymentControl';
+import type { PaymentUpdate } from '../../utils/paymentStatus';
+import { findSameNumberOrders } from '../../utils/duplicateOrders';
+import OrderSourceBadge from './OrderSourceBadge';
+import { orderPriceProblems } from '../../utils/orderPriceCheck';
+import { useAdminCoupons } from '../../utils/adminCoupons';
 import { orderStatusChip, orderStatusCard, orderStatusRow, ORDER_STATUSES, ORDER_STATUS_LABEL } from './orderTone';
 import IncompleteOrderModal, { CompleteIncompleteOrderPayload } from './IncompleteOrderModal';
-import { doc, updateDoc } from 'firebase/firestore';
+import { collection, doc, getDocs, limit as fsLimit, query as fsQuery, updateDoc, where } from 'firebase/firestore';
+import { normalizeBdPhone } from '../../utils/courierDisplay';
 import toast from 'react-hot-toast';
 import { db } from '../../lib/firebase';
 import { motion, AnimatePresence } from 'motion/react';
@@ -34,6 +41,7 @@ import {
   Truck,
   X,
   StickyNote,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   formatSafeDateTime,
@@ -77,7 +85,7 @@ export interface AdminOrdersTabProps {
   handleQuickEditOrderItems: (order: any) => void;
   getCustomerStats: (phone: string) => { total: number; delivered: number; cancelled: number };
   handleUpdateOrderStatus: (id: string, status: string) => void;
-  handleUpdatePaymentMethod: (id: string, method: string) => void;
+  handleUpdatePaymentMethod: (id: string, change: string | PaymentUpdate) => void | Promise<void>;
   syncSingleCourierStatus?: (orderId: string) => void;
   syncingOrderId?: string | null;
   quickEditOrderId: string | null;
@@ -322,10 +330,97 @@ function InternalOrderNote({ order, compact = false }: { order: any; compact?: b
         setEditing(true);
       }}
       title="শুধু আপনার জন্য নোট (কুরিয়ারে যাবে না)"
-      className="inline-flex items-center gap-1 text-[10px] font-bold text-gray-500 hover:text-primary transition-colors"
+      className={`inline-flex items-center gap-1 font-bold text-gray-500 hover:text-primary transition-colors ${compact ? 'h-6 px-2 rounded-md bg-gray-100 text-[11px]' : 'text-[10px]'}`}
     >
       <Plus size={11} /> Add note
     </button>
+  );
+}
+
+/** Search orders that are not loaded in the list (older ones) by phone or order number. */
+function DeepOrderSearch({ term, loadedIds, onOpen }: { term: string; loadedIds: string[]; onOpen: (order: any) => void }) {
+  const [results, setResults] = React.useState<any[] | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  const clean = term.trim();
+  React.useEffect(() => setResults(null), [clean]);
+  if (clean.length < 4) return null;
+
+  const run = async () => {
+    setBusy(true);
+    try {
+      const found = new Map<string, any>();
+      const digits = normalizeBdPhone(clean);
+      const queries = [] as any[];
+      if (digits.length >= 10) {
+        const local = digits.startsWith('88') ? digits.slice(2) : digits;
+        queries.push(fsQuery(collection(db, 'orders'), where('customerPhone', 'in', [local, `88${local}`, `+88${local}`]), fsLimit(50)));
+      }
+      queries.push(fsQuery(collection(db, 'orders'), where('orderId', '==', clean), fsLimit(5)));
+      queries.push(fsQuery(collection(db, 'orders'), where('shortId', '==', clean.toUpperCase()), fsLimit(5)));
+      const snaps = await Promise.all(queries.map((q) => getDocs(q).catch(() => null)));
+      snaps.forEach((snap) =>
+        snap?.docs.forEach((d: any) => {
+          const data = d.data();
+          found.set(d.id, {
+            ...data,
+            id: d.id,
+            displayId: data.orderId || d.id,
+            shortId: data.shortId || String(data.orderId || d.id).slice(-6).toUpperCase(),
+          });
+        }),
+      );
+      const loaded = new Set(loadedIds);
+      setResults(Array.from(found.values()).filter((o) => !loaded.has(String(o.id))));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mt-2 mb-8 rounded-2xl border border-gray-200 bg-white p-3 md:p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-gray-600">
+          তালিকায় শুধু সাম্প্রতিক অর্ডার থাকে। পুরনো অর্ডারেও "{clean}" খুঁজবেন?
+        </p>
+        <button
+          type="button"
+          onClick={run}
+          disabled={busy}
+          className="h-9 px-3 rounded-lg bg-gray-900 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
+        >
+          {busy ? <Loader2 size={13} className="animate-spin" /> : <Search size={13} />} পুরনো অর্ডারে খুঁজুন
+        </button>
+      </div>
+      {results && (
+        results.length === 0 ? (
+          <p className="text-xs text-gray-500 mt-2">পুরনো অর্ডারে আর কিছু পাওয়া যায়নি।</p>
+        ) : (
+          <ul className="mt-3 space-y-1.5">
+            {results.map((o) => (
+              <li key={o.id}>
+                <button
+                  type="button"
+                  onClick={() => onOpen(o)}
+                  className="w-full text-left flex items-center gap-2 rounded-xl border border-gray-200 px-3 py-2 hover:bg-gray-50 cursor-pointer"
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-bold text-gray-900 truncate">
+                      #{o.shortId} · {o.customerName || 'Customer'} · {o.customerPhone}
+                    </span>
+                    <span className="block text-[11px] text-gray-500 truncate">
+                      {(o.items || []).map((i: any) => i?.product?.name || i?.name).filter(Boolean).join(', ') || '—'} · ৳{Number(o.total) || 0}
+                    </span>
+                  </span>
+                  <span className={`${orderStatusChip(o.status)} px-2 py-0.5 text-[10px] font-bold shrink-0`}>
+                    {ORDER_STATUS_LABEL[o.status] || o.status}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )
+      )}
+    </div>
   );
 }
 
@@ -378,10 +473,22 @@ function OrderCourierBadge({
         className={compact ? 'pt-2 border-t border-gray-100/80 space-y-1.5' : 'mt-1.5 space-y-1.5'}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-2">
-          <NotBookedLabel onClick={onOpenDetails} />
-        </div>
-        <InternalOrderNote order={order} compact={compact} />
+        {compact ? (
+          // Phone: "Not booked" and the note share one line
+          <div className="flex items-start gap-2">
+            <NotBookedLabel onClick={onOpenDetails} />
+            <div className="flex-1 min-w-0 flex justify-end">
+              <InternalOrderNote order={order} compact={compact} />
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="flex items-center justify-between gap-2">
+              <NotBookedLabel onClick={onOpenDetails} />
+            </div>
+            <InternalOrderNote order={order} compact={compact} />
+          </>
+        )}
       </div>
     );
   }
@@ -504,6 +611,22 @@ function OrderCourierBadge({
   );
 }
 
+const EMPTY_COUPONS: any[] = [];
+/** "দাম?" chip on a website order whose prices do not match the shop (details in its tooltip). */
+function PriceWarnChip({ order, products, coupons }: { order: any; products: any[]; coupons: any[] }) {
+  const problems = React.useMemo(() => orderPriceProblems(order, products, coupons), [order, products, coupons]);
+  if (!problems.length) return null;
+  return (
+    <span
+      title={problems.join('\n')}
+      aria-label={`দাম মিলিয়ে দেখুন: ${problems.join('; ')}`}
+      className="shrink-0 px-1.5 py-0.5 rounded-md bg-red-50 text-red-700 border border-red-200 text-[10px] font-extrabold"
+    >
+      দাম?
+    </span>
+  );
+}
+
 export default function AdminOrdersTab({
   orderHistory,
   filteredOrders,
@@ -567,15 +690,78 @@ export default function AdminOrdersTab({
   getProductPrice,
   onCreateOrder,
 }: AdminOrdersTabProps) {
+  // Private coupon list: lets the price check judge a coupon discount
+  const adminCoupons = useAdminCoupons(true) ?? EMPTY_COUPONS;
   // A blank draft opens the Create Order form; it is never saved as an incomplete order.
   const [createDraft, setCreateDraft] = React.useState<any | null>(null);
+  // Phone: date, area and export sit behind a Filter button so the orders start higher up
+  const [showFilters, setShowFilters] = React.useState(false);
+  // Same number, several open orders within a day (often placed by mistake)
+  const sameNumber = React.useMemo(() => findSameNumberOrders(Array.isArray(orderHistory) ? orderHistory : []), [orderHistory]);
+  const SameNumberChip = ({ order }: { order: any }) => {
+    const others = sameNumber.get(String(order.id));
+    if (!others?.length) return null;
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setSelectedOrderStatusFilter('all');
+          setOrderSearchQuery(String(order.customerPhone || ''));
+        }}
+        className="tone-returned tone-chip h-[18px] px-1.5 text-[10px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
+        title={`এই নম্বরে আরো ${others.length}টি চালু অর্ডার: ${others.map((o: any) => '#' + String(o.displayId || o.id).slice(-6).toUpperCase()).join(', ')}। চাপলে সবগুলো একসাথে দেখাবে।`}
+      >
+        একই নম্বরে +{others.length}
+      </button>
+    );
+  };
+  const filtersActive = Boolean(adminStartDate || adminEndDate || (adminOrderAreaFilter && adminOrderAreaFilter !== 'all'));
+  // "Analytics Report" custom range (Dhaka dates), remembered on this device
+  const todayDhaka = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date());
+  const [reportRange, setReportRange] = React.useState<{ from: string; to: string }>(() => {
+    try {
+      const r = JSON.parse(localStorage.getItem('ishopbd_orders_report_range') || 'null');
+      const ok = (d: any) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
+      if (r && ok(r.from) && ok(r.to)) return r;
+    } catch {}
+    return { from: todayDhaka, to: todayDhaka };
+  });
+  React.useEffect(() => {
+    try {
+      localStorage.setItem('ishopbd_orders_report_range', JSON.stringify(reportRange));
+    } catch {}
+  }, [reportRange]);
   const openCreateOrder = () =>
     setCreateDraft({ id: `new_${Date.now()}`, __createdByAdmin: true, items: [], name: '', phone: '', address: '', district: '' });
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 md:space-y-6">
       {/* Dashboard Analytics */}
-      <div className="flex justify-between items-center mb-4">
-        <h4 className="text-lg font-bold text-secondary">Analytics Report</h4>
+      <div className="flex flex-wrap justify-between items-center gap-2 mb-2 md:mb-4">
+        <h4 className="text-base md:text-lg font-bold text-secondary">Analytics Report</h4>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+        {reportTimeframe === 'custom' && (
+          <div className="flex items-center gap-1.5">
+            <input
+              type="date"
+              aria-label="শুরুর তারিখ"
+              value={reportRange.from}
+              max={reportRange.to || todayDhaka}
+              onChange={(e) => e.target.value && setReportRange((r) => ({ ...r, from: e.target.value }))}
+              className="bg-white border border-gray-200 rounded-xl px-2 py-2 text-xs font-bold text-gray-600 outline-none focus:ring-2 focus:ring-primary shadow-sm w-[128px]"
+            />
+            <span className="text-xs text-gray-400">থেকে</span>
+            <input
+              type="date"
+              aria-label="শেষ তারিখ"
+              value={reportRange.to}
+              min={reportRange.from}
+              max={todayDhaka}
+              onChange={(e) => e.target.value && setReportRange((r) => ({ ...r, to: e.target.value }))}
+              className="bg-white border border-gray-200 rounded-xl px-2 py-2 text-xs font-bold text-gray-600 outline-none focus:ring-2 focus:ring-primary shadow-sm w-[128px]"
+            />
+          </div>
+        )}
         <select
           value={reportTimeframe}
           onChange={(e) => setReportTimeframe(e.target.value)}
@@ -598,9 +784,11 @@ export default function AdminOrdersTab({
           <option value="1y">1 Year</option>
           <option value="3y">3 Years</option>
           <option value="lifetime">Lifetime</option>
+          <option value="custom">Custom dates…</option>
         </select>
+        </div>
       </div>
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-2">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 md:gap-4 mb-2">
         {(() => {
           const safeOrders = Array.isArray(orderHistory) ? orderHistory : [];
           const activeOrders = safeOrders.filter((o: any) => o && !o.deleted);
@@ -629,6 +817,16 @@ export default function AdminOrdersTab({
           } else if (reportTimeframe === '3y') {
             const cutoff = new Date(now.getTime() - 3 * 365 * 24 * 60 * 60 * 1000);
             filteredForAnalytics = activeOrders.filter((o: any) => getCreatedAtMs(o.createdAt) >= cutoff.getTime());
+          } else if (reportTimeframe === 'custom') {
+            const from = reportRange.from <= reportRange.to ? reportRange.from : reportRange.to;
+            const to = reportRange.from <= reportRange.to ? reportRange.to : reportRange.from;
+            const dayOf = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' });
+            filteredForAnalytics = activeOrders.filter((o: any) => {
+              const ms = getCreatedAtMs(o.createdAt);
+              if (!ms) return false;
+              const d = dayOf.format(new Date(ms));
+              return d >= from && d <= to;
+            });
           } else if (reportTimeframe.startsWith('month_')) {
             const parts = reportTimeframe.split('_');
             const targetMonth = parseInt(parts[1], 10);
@@ -651,25 +849,25 @@ export default function AdminOrdersTab({
 
           return (
             <>
-              <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm flex flex-col justify-between gap-2">
+              <div className="bg-white px-3 py-2.5 md:p-4 rounded-2xl border border-gray-100 shadow-sm flex flex-col justify-between gap-1 md:gap-2">
                 <div className="flex items-center gap-2 text-gray-500">
                   <ShoppingBag size={14} /> <span className="text-[11px] font-bold">Total Orders</span>
                 </div>
-                <span className="text-2xl font-bold text-secondary">{totalOrders}</span>
+                <span className="text-xl md:text-2xl font-bold text-secondary">{totalOrders}</span>
               </div>
-              <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm flex flex-col justify-between gap-2">
+              <div className="bg-white px-3 py-2.5 md:p-4 rounded-2xl border border-gray-100 shadow-sm flex flex-col justify-between gap-1 md:gap-2">
                 <div className="flex items-center gap-2 text-gray-500">
                   <Clock size={14} /> <span className="text-[11px] font-bold">Pending Orders</span>
                 </div>
-                <span className="text-2xl font-bold text-orange-500">{pendingOrders}</span>
+                <span className="text-xl md:text-2xl font-bold text-orange-500">{pendingOrders}</span>
               </div>
-              <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm flex flex-col justify-between gap-2">
+              <div className="bg-white px-3 py-2.5 md:p-4 rounded-2xl border border-gray-100 shadow-sm flex flex-col justify-between gap-1 md:gap-2">
                 <div className="flex items-center gap-2 text-gray-500">
                   <TrendingUp size={14} /> <span className="text-[11px] font-bold">Total Sales</span>
                 </div>
-                <span className="text-2xl font-bold text-primary">৳{totalSales.toLocaleString('en-IN')}</span>
+                <span className="text-xl md:text-2xl font-bold text-primary">৳{totalSales.toLocaleString('en-IN')}</span>
               </div>
-              <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm flex flex-col justify-between gap-2">
+              <div className="bg-white px-3 py-2.5 md:p-4 rounded-2xl border border-gray-100 shadow-sm flex flex-col justify-between gap-1 md:gap-2">
                 <div className="flex items-center gap-2 text-gray-500">
                   <CheckCircle size={14} /> <span className="text-[11px] font-bold">Success Rate</span>
                 </div>
@@ -691,7 +889,7 @@ export default function AdminOrdersTab({
       </div>
 
       {/* Recent Orders — title, status tabs, then toolbar */}
-      <div className="mt-6 mb-4 space-y-3">
+      <div className="mt-4 md:mt-6 mb-3 md:mb-4 space-y-3">
         <div className="flex items-center justify-between gap-3">
           <h4 className="text-lg font-bold text-secondary flex items-center gap-2">
             <History size={20} className="text-primary" />
@@ -701,7 +899,7 @@ export default function AdminOrdersTab({
             <button
               type="button"
               onClick={openCreateOrder}
-              className="h-10 px-4 rounded-xl bg-primary text-white font-bold text-sm flex items-center gap-2 shadow-sm hover:opacity-90 transition-all shrink-0"
+              className="h-9 md:h-10 px-3 md:px-4 rounded-xl bg-primary text-white font-bold text-sm flex items-center gap-2 shadow-sm hover:opacity-90 transition-all shrink-0"
             >
               <Plus size={16} />
               Create Order
@@ -736,7 +934,68 @@ export default function AdminOrdersTab({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2 lg:flex lg:flex-wrap lg:items-center">
+        {/* Phone toolbar: search, filter, sync */}
+        <div className="flex items-center gap-2 lg:hidden">
+          <div className="relative flex-1 min-w-0">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
+            <input
+              type="text"
+              inputMode="search"
+              placeholder="ফোন, অর্ডার বা ট্র্যাকিং আইডি"
+              aria-label="অর্ডার খুঁজুন"
+              value={orderSearchQuery}
+              onChange={(e) => setOrderSearchQuery(e.target.value)}
+              className="h-10 bg-white border border-gray-200 rounded-xl text-sm font-semibold text-gray-700 outline-none focus:ring-2 focus:ring-primary/40 w-full pl-9 pr-8"
+            />
+            {orderSearchQuery && (
+              <button
+                type="button"
+                onClick={() => setOrderSearchQuery('')}
+                aria-label="সার্চ মুছুন"
+                className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center text-gray-400"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowFilters((v) => !v)}
+            aria-expanded={showFilters}
+            aria-label="ফিল্টার"
+            className={`relative h-10 px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+              showFilters ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-700 border-gray-200'
+            }`}
+          >
+            <SlidersHorizontal size={15} /> ফিল্টার
+            {filtersActive && <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-sky-400" />}
+          </button>
+          {syncAllCourierStatuses && (
+            <button
+              type="button"
+              disabled={isSyncingCourier}
+              onClick={() => syncAllCourierStatuses(false)}
+              aria-label="কুরিয়ার সিঙ্ক"
+              title="সব অ্যাক্টিভ অর্ডারের কুরিয়ার স্ট্যাটাস সিঙ্ক করুন"
+              className="h-10 w-10 shrink-0 rounded-xl flex items-center justify-center bg-gray-100 text-gray-700 border border-gray-200 disabled:opacity-60 cursor-pointer"
+            >
+              <RefreshCcw size={16} className={isSyncingCourier ? 'animate-spin' : ''} />
+            </button>
+          )}
+        </div>
+
+        {Array.isArray(selectedOrderIds) && selectedOrderIds.length > 0 && onBulkPrintStickers && !showFilters && (
+          <button
+            type="button"
+            onClick={onBulkPrintStickers}
+            className="lg:hidden h-10 w-full rounded-xl font-bold text-xs flex items-center justify-center gap-2 bg-gray-100 text-gray-700 border border-gray-200 cursor-pointer"
+          >
+            <Printer size={15} />
+            Stickers ({selectedOrderIds.length})
+          </button>
+        )}
+
+        <div className={`${showFilters ? 'grid' : 'hidden'} grid-cols-2 gap-2 lg:flex lg:flex-wrap lg:items-center`}>
           <div className="col-span-2 flex items-center gap-2 lg:col-span-1">
             <input
               type="date"
@@ -761,7 +1020,7 @@ export default function AdminOrdersTab({
             <option value="inside">Inside Dhaka</option>
             <option value="outside">Outside Dhaka</option>
           </select>
-          <div className="relative col-span-2 order-first lg:order-none lg:flex-1 lg:min-w-[220px]">
+          <div className="relative hidden lg:block lg:flex-1 lg:min-w-[220px]">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
             <input
               type="text"
@@ -785,7 +1044,7 @@ export default function AdminOrdersTab({
               disabled={isSyncingCourier}
               onClick={() => syncAllCourierStatuses(false)}
               title="Steadfast ও Pathao থেকে সব অ্যাক্টিভ অর্ডারের ডেলিভারি স্ট্যাটাস সিঙ্ক করুন"
-              className="h-10 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-2 bg-gray-100 text-gray-700 border border-gray-200 hover:bg-gray-200 transition-all disabled:opacity-60 cursor-pointer"
+              className="hidden lg:flex h-10 px-4 rounded-xl font-bold text-xs items-center justify-center gap-2 bg-gray-100 text-gray-700 border border-gray-200 hover:bg-gray-200 transition-all disabled:opacity-60 cursor-pointer"
             >
               <RefreshCcw size={15} className={isSyncingCourier ? 'animate-spin' : ''} />
               {isSyncingCourier ? 'Syncing...' : 'Sync Courier'}
@@ -881,7 +1140,7 @@ export default function AdminOrdersTab({
                 {/* Phone order card: one tidy block per order, status shown by a light tint + left edge */}
                 <div
                   onClick={() => setSelectedOrderForDetails(order)}
-                  className={`${orderStatusCard(order.status)} rounded-xl p-3 flex flex-col gap-2.5 cursor-pointer active:scale-[0.995] transition-transform`}
+                  className={`${orderStatusCard(order.status)} rounded-xl p-3 flex flex-col gap-2 cursor-pointer active:scale-[0.995] transition-transform`}
                 >
                   {/* Row 1: photo + products + price */}
                   <div className="flex gap-3 items-start">
@@ -931,8 +1190,13 @@ export default function AdminOrdersTab({
                   {/* Row 2: customer + status */}
                   <div className="flex items-center gap-2 min-w-0">
                     <div className="flex-1 min-w-0">
-                      <div className="text-[13px] font-bold text-gray-900 truncate" title={order.customerName}>
-                        {order.customerName || 'Customer'}
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-[13px] font-bold text-gray-900 truncate" title={order.customerName}>
+                          {order.customerName || 'Customer'}
+                        </span>
+                        <OrderSourceBadge order={order} />
+<SameNumberChip order={order} />
+<PriceWarnChip order={order} products={products} coupons={adminCoupons} />
                       </div>
                       <div className="text-[12px] text-gray-500 price-num select-all">{order.customerPhone || 'No phone'}</div>
                     </div>
@@ -971,7 +1235,6 @@ export default function AdminOrdersTab({
                             if (!order.customerPhone) return;
                             setCourierModalPhone(order.customerPhone);
                             setIsCourierHistoryModalOpen(true);
-                            if (!report) checkCourierReport(order.customerPhone);
                           }}
                           title={rateDisplay.tooltip}
                           className={`h-8 px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
@@ -1018,20 +1281,7 @@ export default function AdminOrdersTab({
                     >
                       <Edit3 size={14} />
                     </button>
-                    <select
-                      value={order.paymentMethod || 'CASH'}
-                      onChange={(e) => handleUpdatePaymentMethod(order.id, e.target.value)}
-                      className="h-8 pl-2 pr-1 rounded-lg text-[11px] font-bold uppercase bg-gray-100 text-gray-700 border-0 outline-none cursor-pointer"
-                      aria-label="Payment method"
-                    >
-                      <option value="CASH">CASH</option>
-                      <option value="BKASH">BKASH</option>
-                      <option value="NAGAD">NAGAD</option>
-                      <option value="DUE">DUE</option>
-                      <option value="BANK">BANK</option>
-                      <option value="ONLINE">ONLINE</option>
-                      <option value="N/A">N/A</option>
-                    </select>
+                    <PaymentBadge order={order} onSave={(u) => handleUpdatePaymentMethod(order.id, u)} />
                   </div>
 
                   <OrderCourierBadge
@@ -1258,6 +1508,9 @@ export default function AdminOrdersTab({
                                   }
                                   return null;
                                 })()}
+                                <OrderSourceBadge order={order} />
+<SameNumberChip order={order} />
+<PriceWarnChip order={order} products={products} coupons={adminCoupons} />
                               </div>
                               <div className="flex items-center gap-2 mt-0.5">
                                 <span className="text-[12px] font-bold text-slate-500">{order.customerPhone}</span>
@@ -1577,33 +1830,7 @@ export default function AdminOrdersTab({
                               Cancelled
                             </option>
                           </select>
-                          <select
-                            value={order.paymentMethod || 'CASH'}
-                            onChange={(e) => handleUpdatePaymentMethod(order.id, e.target.value)}
-                            className={`text-[11px] font-bold border rounded-lg px-3 h-8 outline-none focus:ring-2 shadow-sm w-[100px] uppercase transition-colors cursor-pointer bg-gray-100 text-gray-700 border-gray-200`}
-                          >
-                            <option value="CASH">
-                              CASH
-                            </option>
-                            <option value="BKASH">
-                              BKASH
-                            </option>
-                            <option value="NAGAD">
-                              NAGAD
-                            </option>
-                            <option value="DUE">
-                              DUE
-                            </option>
-                            <option value="BANK">
-                              BANK
-                            </option>
-                            <option value="ONLINE">
-                              ONLINE
-                            </option>
-                            <option value="N/A">
-                              N/A
-                            </option>
-                          </select>
+                          <PaymentBadge order={order} onSave={(u) => handleUpdatePaymentMethod(order.id, u)} className="w-[100px] justify-center" />
                         </div>
                       </td>
                       <td className="px-3 py-4 align-middle w-[216px]" onClick={(e) => e.stopPropagation()}>
@@ -1815,16 +2042,30 @@ export default function AdminOrdersTab({
           </tbody>
         </table>
       </div>
-      {filteredOrders.length > adminOrdersLimit && (
-        <div className="flex justify-center mt-6 mb-10">
-          <button
-            onClick={() => setAdminOrdersLimit((prev) => prev + 100)}
-            className="bg-white border-2 border-primary text-primary px-8 py-3 rounded-2xl font-bold text-sm hover:bg-primary hover:text-white transition-all shadow-lg active:scale-95 flex items-center gap-2"
-          >
-            <Plus size={18} /> Load More ({filteredOrders.length - adminOrdersLimit} remaining)
-          </button>
-        </div>
-      )}
+      {/* More orders: first the ones already loaded, then older ones from the database */}
+      {(() => {
+        const moreHere = filteredOrders.length - adminOrdersLimit;
+        const maybeOlder = Array.isArray(orderHistory) && orderHistory.length >= adminOrdersLimit + 150;
+        if (moreHere <= 0 && !maybeOlder) return null;
+        return (
+          <div className="flex justify-center mt-5 mb-8">
+            <button
+              type="button"
+              onClick={() => setAdminOrdersLimit((prev) => prev + 100)}
+              className="h-11 px-6 rounded-xl border border-gray-200 bg-white text-gray-800 font-bold text-sm hover:bg-gray-50 transition-colors flex items-center gap-2 cursor-pointer"
+            >
+              <Plus size={16} />
+              {moreHere > 0 ? `আরো দেখুন (${moreHere}টি বাকি)` : 'আরো পুরনো অর্ডার আনুন'}
+            </button>
+          </div>
+        );
+      })()}
+
+      <DeepOrderSearch
+        term={orderSearchQuery}
+        loadedIds={(Array.isArray(orderHistory) ? orderHistory : []).map((o: any) => String(o.id))}
+        onOpen={(o) => setSelectedOrderForDetails(o)}
+      />
       {createDraft && onCreateOrder && (
         <IncompleteOrderModal
           mode="create"

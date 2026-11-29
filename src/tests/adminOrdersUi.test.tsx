@@ -479,7 +479,8 @@ describe('AdminOrdersTab & OrderDetailsModal UI behavior', () => {
         })}
       />
     );
-    const bulkBtn = screen.getByRole('button', { name: /Stickers \(2\)/i });
+    // one button for phones, one in the computer toolbar
+    const bulkBtn = screen.getAllByRole('button', { name: /Stickers \(2\)/i })[0];
     fireEvent.click(bulkBtn);
     expect(onBulkPrintStickers).toHaveBeenCalledTimes(1);
 
@@ -703,7 +704,7 @@ describe('AdminOrdersTab & OrderDetailsModal UI behavior', () => {
     // Subtotal: 2*1000 + 1*800 = 2800; Total: 2800 - 150 + 100 = 2750
     expect(screen.getByText('৳2750')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: /পরিবর্তন সেভ করুন/i }));
+    fireEvent.click(screen.getAllByRole('button', { name: /^সেভ করুন$/ }).at(-1)!);
 
     expect(handleUpdateOrderDetails).toHaveBeenCalledTimes(1);
     const saved = handleUpdateOrderDetails.mock.calls[0][0];
@@ -730,7 +731,7 @@ describe('AdminOrdersTab & OrderDetailsModal UI behavior', () => {
     fireEvent.click(screen.getByLabelText('Remove item 2'));
     fireEvent.click(screen.getByLabelText('Remove item 1'));
     expect(screen.getByText(/অর্ডারে কোনো পণ্য নেই/)).toBeTruthy();
-    expect((screen.getByRole('button', { name: /পরিবর্তন সেভ করুন/i }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getAllByRole('button', { name: /^সেভ করুন$/ }).at(-1)! as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('preserves incomplete orders for repeat customers with historical orders and normalizes Bengali phone digits', () => {

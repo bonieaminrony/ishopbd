@@ -1,4 +1,5 @@
 import React from 'react';
+import SizeChartEditor from './SizeChartEditor';
 import { createPortal } from 'react-dom';
 import {
   Activity,
@@ -32,6 +33,7 @@ import {
   X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { getAdminAuthHeaders } from '../../utils/adminAuth';
 import { getProductPath } from '../../utils/helpers';
 
 export interface AdminProductsTabProps {
@@ -211,7 +213,7 @@ export default function AdminProductsTab({
       toast.loading(`Generating ${count} AI search tags...`);
       const res = await fetch('/api/generate-product-tags', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAdminAuthHeaders(true),
         body: JSON.stringify({
           name,
           category: editingProduct?.category || '',
@@ -1107,7 +1109,7 @@ export default function AdminProductsTab({
                       </div>
                       <div className="flex items-center justify-between mt-2 pt-2 border-t border-gray-200">
                         <div className="flex gap-1">
-                          {['S', 'M', 'L', 'XL', 'XXL'].map((s) => (
+                          {['S', 'M', 'L', 'XL', 'XXL', '3XL'].map((s) => (
                             <button
                               key={s}
                               type="button"
@@ -1598,6 +1600,20 @@ export default function AdminProductsTab({
                     </span>
                   </div>
                 </label>
+                {editingProduct?.showSizeGuide && (
+                  <SizeChartEditor
+                    value={editingProduct?.sizeGuideData}
+                    onChange={(next) => setEditingProduct((prev: any) => ({ ...(prev || {}), sizeGuideData: next }))}
+                    productName={editingProduct?.name}
+                    variantSizes={Array.from(
+                      new Set(
+                        ((editingProduct?.variants || []) as any[])
+                          .map((v: any) => String(v?.size || '').trim())
+                          .filter(Boolean),
+                      ),
+                    ) as string[]}
+                  />
+                )}
               </div>
             </div>
 

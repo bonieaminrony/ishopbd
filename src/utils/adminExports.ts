@@ -43,14 +43,41 @@ export function renderCode39BarcodeSvg(rawValue: string): string {
     for (let i = 0; i < pattern.length; i++) {
       const w = pattern[i] === 'w' ? wide : narrow;
       if (i % 2 === 0) {
-        rects.push(`<rect x="${x.toFixed(1)}" y="0" width="${w.toFixed(1)}" height="${height}" fill="#111827" />`);
+        rects.push(`<rect x="${x.toFixed(1)}" y="0" width="${w.toFixed(1)}" height="${height}" fill="#000000" />`);
       }
       x += w;
     }
     x += narrow;
   }
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${Math.ceil(x)} ${height}" preserveAspectRatio="none" style="width:100%;max-width:190px;height:26px;display:block;">${rects.join('')}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${Math.ceil(x)} ${height}" preserveAspectRatio="none" shape-rendering="crispEdges" style="width:100%;max-width:190px;height:26px;display:block;">${rects.join('')}</svg>`;
+}
+
+/**
+ * The same Code 39 barcode built from plain boxes instead of an SVG.
+ * The PDF maker (html2canvas) draws SVGs at the wrong size, so the bars came out
+ * stretched, cut off and on top of the tracking number. Plain boxes draw exactly.
+ */
+export function renderCode39BarcodeBars(rawValue: string): string {
+  const cleaned = String(rawValue || '')
+    .toUpperCase()
+    .replace(/[^0-9A-Z\-. $/+%]/g, '');
+  if (!cleaned) return '';
+  const encoded = `*${cleaned}*`;
+  const NARROW = 1;
+  const WIDE = 2.5;
+  const parts: { w: number; bar: boolean }[] = [];
+  for (let c = 0; c < encoded.length; c++) {
+    const pattern = CODE39_MAP[encoded[c]];
+    if (!pattern) continue;
+    for (let i = 0; i < pattern.length; i++) parts.push({ w: pattern[i] === 'w' ? WIDE : NARROW, bar: i % 2 === 0 });
+    if (c < encoded.length - 1) parts.push({ w: NARROW, bar: false });
+  }
+  const total = parts.reduce((sum, p) => sum + p.w, 0);
+  const cells = parts
+    .map((p) => `<i style="width:${((p.w / total) * 100).toFixed(4)}%;${p.bar ? 'background:#000;' : ''}"></i>`)
+    .join('');
+  return `<div class="bc-bars" role="img" aria-label="${cleaned}">${cells}</div>`;
 }
 
 export interface BulkStickerOptions {
@@ -98,7 +125,7 @@ export function buildBulkOrderStickersHtml(orders: any[], options: BulkStickerOp
 
       const courierService = String(order.courierName || '').trim() || (consignmentId || trackingId ? 'Steadfast' : 'Courier Pending');
       const primaryScanCode = consignmentId || trackingId || shortOrderId;
-      const barcodeSvg = renderCode39BarcodeSvg(primaryScanCode);
+      const barcodeSvg = renderCode39BarcodeBars(primaryScanCode);
 
       const items = getOrderItemsSafe(order);
       const itemsHtml =
@@ -381,8 +408,8 @@ export function buildBulkOrderStickersHtml(orders: any[], options: BulkStickerOp
       border: 1px solid #e2e8f0; border-radius: 8px; padding: 6px 8px;
     }
     .box-label {
-      font-size: 8.5px; font-weight: 800; text-transform: uppercase;
-      letter-spacing: 0.06em; color: #64748b; margin-bottom: 3px;
+      font-size: 8.5px; font-weight: 800;
+      letter-spacing: normal; color: #64748b; margin-bottom: 3px;
     }
     .customer-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
     .customer-name { font-size: 13px; font-weight: 900; color: #0f172a; }
@@ -418,6 +445,66 @@ export function buildBulkOrderStickersHtml(orders: any[], options: BulkStickerOp
       border-top: 1.5px solid #0f172a; padding-top: 4px; font-size: 11px;
     }
     .show-prices .sticker-price-block { display: flex; }
+
+    /* ---- Print clarity ----
+       Label printers turn gray text and tinted boxes into faint dots, and small thin text into a blur.
+       So every word on the label is pure black and bold, boxes are white with black lines,
+       the text is bigger, and the barcode is taller with sharp bars. */
+    .sticker-card { text-rendering: geometricPrecision; -webkit-print-color-adjust: exact; print-color-adjust: exact; font-weight: 700; }
+    .sticker-card, .sticker-card * { color: #000 !important; }
+    .courier-box, .order-id, .attr-pill, .courier-status { background: #fff !important; }
+    .courier-box, .customer-box { border: 1.5px solid #000 !important; }
+    .order-id, .attr-pill, .courier-status { border: 1.5px solid #000 !important; }
+    .sticker-header { border-bottom: 2px solid #000 !important; }
+    .items-box { border-top: 1.5px dashed #000 !important; }
+    .item-row { border-bottom: 1px dotted #000 !important; }
+    .area-pill, .item-qty { background: #000 !important; color: #fff !important; }
+    .order-date, .customer-addr, .item-idx, .box-label, .shop-sub, .tracking-grid span { font-weight: 800 !important; }
+    .customer-name, .customer-phone, .order-id, .item-name, .courier-name, .track-line strong { font-weight: 900 !important; }
+
+    .shop-sub { font-size: 9px; }
+    .order-id { font-size: 13px; }
+    .order-date { font-size: 11px; }
+    .courier-name { font-size: 13px; }
+    .courier-status { font-size: 10.5px; }
+    .area-pill { font-size: 11px; }
+    .tracking-grid { font-size: 12.5px; }
+    .track-line strong { font-size: 13px; }
+    .box-label { font-size: 10px; }
+    .customer-name { font-size: 16px; }
+    .customer-phone { font-size: 16px; letter-spacing: 0.02em; }
+    .customer-addr { font-size: 13px; line-height: 1.3; }
+    .item-row, .item-name { font-size: 12.5px; }
+    .attr-pill { font-size: 11px; }
+    .item-qty { font-size: 12px; }
+    .sticker-price-block { font-size: 13px; }
+    .barcode-wrap svg { max-width: 100% !important; height: 40px !important; }
+    .barcode-wrap { position: relative; clear: both; margin-top: 6px !important; }
+    .bc-bars { display: flex; width: 100%; height: 40px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .bc-bars i { display: block; height: 100%; flex: 0 0 auto; }
+    .courier-status, .area-pill, .item-qty { white-space: nowrap; }
+    .courier-top > div { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 0; min-width: 0; }
+
+    /* 75 x 100 mm roll: as big as still fits on the label */
+    .layout-75x100 .shop-logo { height: 22px; }
+    .layout-75x100 .shop-sub { display: none; }
+    .layout-75x100 .order-id { font-size: 12px; padding: 1px 5px; }
+    .layout-75x100 .order-date { font-size: 9.5px; }
+    .layout-75x100 .courier-name { font-size: 12px; }
+    .layout-75x100 .courier-status { font-size: 8.5px; padding: 0 3px; }
+    .layout-75x100 .area-pill { font-size: 9px; padding: 1px 4px; }
+    .layout-75x100 .tracking-grid { font-size: 11px; }
+    .layout-75x100 .track-line strong { font-size: 12px; }
+    .layout-75x100 .barcode-wrap svg { height: 30px !important; }
+    .layout-75x100 .bc-bars { height: 30px; }
+    .layout-75x100 .box-label { font-size: 8.5px; }
+    .layout-75x100 .customer-name { font-size: 14px; }
+    .layout-75x100 .customer-phone { font-size: 14px; }
+    .layout-75x100 .customer-addr { font-size: 11.5px; line-height: 1.25; }
+    .layout-75x100 .item-row, .layout-75x100 .item-name { font-size: 11px; }
+    .layout-75x100 .attr-pill { font-size: 9.5px; }
+    .layout-75x100 .item-qty { font-size: 10px; }
+    .layout-75x100 .sticker-price-block { font-size: 12px; }
 
     @media print {
       body { background: #ffffff; padding: 0; }
@@ -515,7 +602,7 @@ export function buildBulkOrderStickersHtml(orders: any[], options: BulkStickerOp
         var opt = {
           margin: margin,
           filename: filename,
-          image: { type: 'jpeg', quality: 1.0 },
+          image: { type: 'png' },
           html2canvas: { scale: 4, useCORS: true, logging: false, scrollY: 0 },
           jsPDF: { unit: 'mm', format: pdfFormat, orientation: 'portrait' }
         };

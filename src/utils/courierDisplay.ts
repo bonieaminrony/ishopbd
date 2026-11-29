@@ -14,6 +14,8 @@ export interface CourierFraudReport {
   cancellation_rate?: number | null;
   volume_band?: string;
   volume_range?: string;
+  /** When Steadfast was last asked (ISO time). */
+  checked_at?: string;
 }
 
 const BN_DIGITS_MAP: Record<string, string> = {
@@ -495,6 +497,7 @@ export function parseClientCourierFraudReport(resData: any): CourierFraudReport 
       cancellation_rate !== undefined && Number.isFinite(cancellation_rate) ? cancellation_rate : undefined,
     volume_band: typeof report?.volume_band === 'string' ? report.volume_band : '',
     volume_range: typeof report?.volume_range === 'string' ? report.volume_range : '',
+    checked_at: typeof report?.fetched_at === 'string' ? report.fetched_at : undefined,
   };
 }
 

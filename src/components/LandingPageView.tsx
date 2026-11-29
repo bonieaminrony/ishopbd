@@ -19,6 +19,8 @@ import { ImageCarousel } from './ui/ImageCarousel';
 import LandingDistrictModal from './LandingDistrictModal';
 import { ALL_DISTRICTS, districtThanaMap } from '../constants/data';
 import { cleanLatex, getYouTubeEmbedUrl } from '../utils/helpers';
+import { couponApplies, couponDeliveryCharge, couponDiscount, couponLabel, currentCoupon } from '../utils/coupons';
+import type { InlineCouponControls } from './MobileInlineOrderForm';
 
 export interface LandingPageViewProps {
   landingProduct: any;
@@ -56,6 +58,8 @@ export interface LandingPageViewProps {
   receiptRef: React.RefObject<HTMLDivElement>;
   handleDownloadReceipt: () => void;
   isDownloadingReceipt: boolean;
+  /** coupon field (same controls as the product page form) */
+  coupon?: InlineCouponControls;
 }
 
 export default function LandingPageView({
@@ -94,6 +98,7 @@ export default function LandingPageView({
   receiptRef,
   handleDownloadReceipt,
   isDownloadingReceipt,
+  coupon,
 }: LandingPageViewProps) {
   const lCfg = landingProduct.landingConfig || {};
   const baseOldPrice = lCfg.oldPriceOverride ? Number(lCfg.oldPriceOverride) : Number(landingProduct.oldPrice || 0);
@@ -119,8 +124,14 @@ export default function LandingPageView({
   if (oldPrice && price && oldPrice > price) {
     discount = Math.round(((oldPrice - price) / oldPrice) * 100);
   }
-  const deliveryCharge = getDeliveryCharge([{ product: landingProduct, quantity: 1 }], landingArea, null);
-  const totalAmount = price + deliveryCharge;
+  // Coupon: priced on this page's own price (package or landing price)
+  const couponLine = [{ product: landingProduct, quantity: 1 }];
+  const liveCoupon = coupon ? currentCoupon(coupon.coupons, coupon.applied) : null;
+  const couponCut = couponDiscount(couponLine, liveCoupon, () => price);
+  const couponFits = couponApplies(couponLine, liveCoupon);
+  const [couponOpen, setCouponOpen] = React.useState(false);
+  const deliveryCharge = couponDeliveryCharge(getDeliveryCharge(couponLine, landingArea, null), liveCoupon, couponLine);
+  const totalAmount = Math.max(0, price + deliveryCharge - couponCut);
   const lExtraImages: string[] = lCfg.extraImages || [];
   const lBodyText = lCfg.bodyText || '';
   const lVideoUrls: string[] = [...(lCfg.videoUrls || [])];
@@ -508,6 +519,41 @@ export default function LandingPageView({
                 />
               </div>
 
+              {coupon && !liveCoupon && (
+                couponOpen ? (
+                  <div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        aria-label="কুপন কোড"
+                        value={coupon.code}
+                        onChange={(e) => coupon.setCode(e.target.value.toUpperCase())}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            coupon.apply(couponLine);
+                          }
+                        }}
+                        placeholder="কুপন কোড লিখুন"
+                        className="flex-1 min-w-0 bg-gray-50 border border-gray-200 rounded-xl py-3 px-4 font-bold text-sm uppercase tracking-wider focus:border-primary outline-none transition-all"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => coupon.apply(couponLine)}
+                        className="px-4 rounded-xl bg-gray-900 text-white text-sm font-bold shrink-0"
+                      >
+                        প্রয়োগ করুন
+                      </button>
+                    </div>
+                    {coupon.error && <p className="mt-1.5 text-xs font-bold text-primary">{coupon.error}</p>}
+                  </div>
+                ) : (
+                  <button type="button" onClick={() => setCouponOpen(true)} className="text-sm font-bold text-gray-700 underline underline-offset-2">
+                    কুপন কোড আছে?
+                  </button>
+                )
+              )}
+
               <div className="bg-gray-50 rounded-2xl p-5 border border-gray-100 space-y-3 text-sm">
                 <div className="flex justify-between text-gray-600">
                   <p>প্রোডাক্টের দাম</p>
@@ -515,8 +561,19 @@ export default function LandingPageView({
                 </div>
                 <div className="flex justify-between text-gray-600">
                   <p>ডেলিভারি চার্জ</p>
-                  <p>৳{deliveryCharge}</p>
+                  <p>{deliveryCharge === 0 ? 'ফ্রি' : `৳${deliveryCharge}`}</p>
                 </div>
+                {liveCoupon && (
+                  <div className="flex justify-between items-center gap-2 text-green-700">
+                    <p className="flex items-center gap-1.5 min-w-0">
+                      <span className="truncate">কুপন ({liveCoupon.code} · {couponLabel(liveCoupon)})</span>
+                      <button type="button" onClick={coupon?.remove} aria-label="কুপন বাদ দিন" className="w-5 h-5 rounded-full bg-white text-gray-500 flex items-center justify-center text-xs leading-none shrink-0">
+                        ×
+                      </button>
+                    </p>
+                    <p className="font-bold shrink-0">{couponCut > 0 ? `−৳${couponCut}` : couponFits ? 'প্রযোজ্য ✓' : 'এই পণ্যে প্রযোজ্য নয়'}</p>
+                  </div>
+                )}
                 <div className="h-px bg-gray-200 my-1" />
                 <div className="flex justify-between font-black text-lg text-secondary">
                   <p>সর্বমোট পরিশোধ করতে হবে</p>
@@ -711,6 +768,12 @@ export default function LandingPageView({
                           <p>ডেলিভারি চার্জ</p>
                           <p>৳{completedOrderReceipt.deliveryCharge}</p>
                         </div>
+                        {Number(completedOrderReceipt.discount) > 0 && (
+                          <div className="flex justify-between text-green-700">
+                            <p>কুপন ছাড় ({completedOrderReceipt.couponCode})</p>
+                            <p>−৳{completedOrderReceipt.discount}</p>
+                          </div>
+                        )}
                         <div className="flex justify-between font-black text-lg text-secondary pt-2 border-t">
                           <p>সর্বমোট</p>
                           <p className="text-primary">৳{completedOrderReceipt.total}</p>

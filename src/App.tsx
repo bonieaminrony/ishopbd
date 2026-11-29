@@ -12,6 +12,12 @@ import React, {
 } from "react";
 import axios from 'axios';
 import ShopList from './components/ShopList';
+import { getPaymentInfo, paymentFields, PaymentUpdate } from "./utils/paymentStatus";
+import { archiveIncomplete } from "./utils/incompleteArchive";
+import { confirmAnotherOrder, rememberPlacedOrder } from "./utils/duplicateOrders";
+import { useAdminCoupons } from "./utils/adminCoupons";
+import { orderPriceProblems } from "./utils/orderPriceCheck";
+import { lookupCoupon, checkCouponCode, couponApplies, couponDeliveryCharge, couponDiscount, couponLabel, currentCoupon, Coupon } from "./utils/coupons";
 import {
   initTracking,
   trackViewContent,
@@ -33,6 +39,7 @@ import { reconcileOrderStock, orderNeedsStockSync, STOCK_LEDGER_CONFIG } from '.
 import { isDashboardPath, dashboardTabFromPath, dashboardPathForTab } from './utils/dashboardRoute';
 import { orderImageRef, slimVariants, slimColorsSizes, approxDocBytes, ORDER_DOC_SAFE_BYTES } from './utils/orderSnapshot';
 import { prepareCampaignForSave, campaignLink } from './utils/campaign';
+import { cleanSizeRows } from './utils/sizeGuide';
 import { applySeo, buildCategorySeo, buildHomeSeo, buildPrivateSeo, buildProductSeo } from './seo/seo';
 import type { CompleteIncompleteOrderPayload } from './components/admin/IncompleteOrderModal';
 import {
@@ -208,7 +215,7 @@ import { ProductSkeleton } from './components/ProductSkeleton';
 import { ProductCard } from './components/ProductCard';
 import ZoomableImage from './components/ui/ZoomableImage';
 import toast, { Toaster } from 'react-hot-toast';
-import { getOrderLocalDateString, formatOrderGroupDate, toBengaliNumber, getYouTubeEmbedUrl, cleanLatex, sumValues, getProductPath, getProductIdFromUrl, findProductBySlugOrId, slugify, getCategoryPath, getCategorySlug, findCategoryBySlug, getCategorySlugsFromLocation, findSubcategoryBySlug, findSubcategoryFromProductsOrCategory, saveProductsToCache, safeSetLocalStorage, safeGetLocalStorage, restoreProxyImages } from './utils/helpers';
+import { hasNodeApi, getOrderLocalDateString, formatOrderGroupDate, toBengaliNumber, getYouTubeEmbedUrl, cleanLatex, sumValues, getProductPath, getProductIdFromUrl, findProductBySlugOrId, slugify, getCategoryPath, getCategorySlug, findCategoryBySlug, getCategorySlugsFromLocation, findSubcategoryBySlug, findSubcategoryFromProductsOrCategory, saveProductsToCache, safeSetLocalStorage, safeGetLocalStorage, restoreProxyImages } from './utils/helpers';
 import { FlashSaleCountdown } from './components/FlashSaleCountdown';
 import { useUIContext } from './context/UIContext';
 import { useAuthContext } from './context/AuthContext';
@@ -613,9 +620,16 @@ function App() {
           toast.error("Please enter a valid mobile number (at least 11 digits)!");
           return;
         }
+        // Same number ordered a little while ago on this device: ask before a second order
+        if (!confirmAnotherOrder(customerPhone)) return;
 
         isOrderProcessingRef.current = true;
         setIsOrderProcessing(true);
+        if (!(await confirmCouponStillValid())) {
+          isOrderProcessingRef.current = false;
+          setIsOrderProcessing(false);
+          return;
+        }
 
         const customerName = firstName;
         const checkoutArea = checkoutDistrict
@@ -625,13 +639,19 @@ function App() {
         const finalAddress = `${addressParts.join(", ")}${checkoutNote ? ` (নোট: ${checkoutNote})` : ""}`;
         const paymentMethod = "cod";
         const orderId = Date.now().toString();
-        const deliveryCharge = getDeliveryCharge(checkoutItems, checkoutArea, appliedCoupon);
+        const normalDeliveryCharge = getDeliveryCharge(checkoutItems, checkoutArea, appliedCoupon);
         const totalWeight = checkoutItems.reduce((acc, item) => acc + (item.product?.weight || 0) * item.quantity, 0);
         const isPreOrder = checkoutItems.some((item) => item.product.isComingSoon);
         const subtotal = checkoutItems.reduce((acc, curr) => acc + getProductPrice(curr.product, curr.quantity) * curr.quantity, 0);
         
-        const pointsDiscount = isApplyingRewardPoints ? availableRewardPoints : 0;
-        const totalAmount = subtotal + deliveryCharge - pointsDiscount;
+        // Product coupon: re-checked against the latest admin settings at the moment of ordering
+        const liveCoupon = currentCoupon(couponPool, appliedProductCoupon);
+        const couponCut = couponDiscount(checkoutItems, liveCoupon, (it: any) => getProductPrice(it.product, it.quantity));
+        // Reward points: 1 point = ৳1, never more than what the products cost after the coupon
+        const pointsDiscount = isApplyingRewardPoints ? Math.max(0, Math.min(availableRewardPoints, subtotal - couponCut)) : 0;
+        const deliveryCharge = couponDeliveryCharge(normalDeliveryCharge, liveCoupon, checkoutItems);
+        const couponUsed = Boolean(liveCoupon) && (couponCut > 0 || deliveryCharge < normalDeliveryCharge);
+        const totalAmount = subtotal + deliveryCharge - pointsDiscount - couponCut;
         const newOrder: any = {
           orderId,
           shortId: String(orderId).slice(-6).toUpperCase(),
@@ -641,9 +661,10 @@ function App() {
           deliveryArea: checkoutArea,
           deliveryCharge,
           totalWeight,
-          pointsUsed: isApplyingRewardPoints ? availableRewardPoints : 0,
+          pointsUsed: pointsDiscount,
           pointsDiscount: pointsDiscount,
           appliedCoupon,
+          ...(couponUsed && liveCoupon ? { discount: couponCut, couponCode: liveCoupon.code, couponPercent: liveCoupon.percent || 0, couponOffer: couponLabel(liveCoupon), couponDeliverySaving: normalDeliveryCharge - deliveryCharge } : {}),
           subtotal,
           isPreOrder,
           items: checkoutItems.map((item) => {
@@ -668,6 +689,10 @@ function App() {
           }),
           total: totalAmount,
           paymentMethod,
+          // No online payment on the site yet: COD unless paid from the wallet.
+          paymentStatus: (paymentMethod as any) === "cod" ? "cod" : "paid",
+          paidAmount: (paymentMethod as any) === "cod" ? 0 : totalAmount,
+          codAmount: (paymentMethod as any) === "cod" ? totalAmount : 0,
           transId:
             (paymentMethod as any) !== "cod" && (paymentMethod as any) !== "wallet"
               ? transId || "N/A"
@@ -691,6 +716,8 @@ function App() {
             writeOrder: () => setDoc(doc(db, "orders", orderId), newOrder),
             canClientUpdateStock: false,
           });
+          rememberPlacedOrder(customerPhone, orderId);
+          setAppliedProductCoupon(null);
           
           // Send confirmation email via PHP endpoint
           try {
@@ -813,8 +840,15 @@ function App() {
           return;
         }
 
+        if (!confirmAnotherOrder(inlineOrderPhone)) return;
+
         isInlineOrderProcessingRef.current = true;
         setIsInlineOrderProcessing(true);
+        if (!(await confirmCouponStillValid())) {
+          isInlineOrderProcessingRef.current = false;
+          setIsInlineOrderProcessing(false);
+          return;
+        }
         try {
           let finalPrice = getProductPrice(selectedProduct, tempSelectedQty);
           if (wholesaleSizeQty && Object.keys(wholesaleSizeQty).length > 0) {
@@ -826,6 +860,12 @@ function App() {
           if (inlineOrderDistrict && inlineOrderThana) {
             finalAddress = `${inlineOrderAddress}, ${inlineOrderThana}, ${inlineOrderDistrict}`;
           }
+          const inlineLine = [{ product: selectedProduct, quantity: tempSelectedQty }];
+          const inlineCoupon = currentCoupon(couponPool, appliedProductCoupon);
+          const inlineCouponCut = couponDiscount(inlineLine, inlineCoupon, () => finalPrice);
+          const inlineNormalDelivery = getDeliveryCharge([{product: selectedProduct, quantity: tempSelectedQty, color: tempSelectedColor, size: tempSelectedSize}], inlineOrderArea, null);
+          const inlineDelivery = couponDeliveryCharge(inlineNormalDelivery, inlineCoupon, inlineLine);
+          const inlineCouponUsed = Boolean(inlineCoupon) && (inlineCouponCut > 0 || inlineDelivery < inlineNormalDelivery);
           const orderData = {
             orderId: `ORD${Date.now()}`,
             customerName: inlineOrderName,
@@ -843,10 +883,12 @@ function App() {
               wholesaleSizeQty: wholesaleSizeQty
             }],
             subtotal: finalPrice * tempSelectedQty,
-            deliveryCharge: getDeliveryCharge([{product: selectedProduct, quantity: tempSelectedQty, color: tempSelectedColor, size: tempSelectedSize}], inlineOrderArea, null),
-            pointsDiscount: isApplyingRewardPoints ? availableRewardPoints : 0,
-            pointsUsed: isApplyingRewardPoints ? availableRewardPoints : 0,
-            total: (finalPrice * tempSelectedQty) + getDeliveryCharge([{product: selectedProduct, quantity: tempSelectedQty, color: tempSelectedColor, size: tempSelectedSize}], inlineOrderArea, null) - (isApplyingRewardPoints ? availableRewardPoints : 0),
+            deliveryCharge: inlineDelivery,
+            // The product-page form has no reward points switch, so it never spends points
+            pointsDiscount: 0,
+            pointsUsed: 0,
+            total: (finalPrice * tempSelectedQty) + inlineDelivery - inlineCouponCut,
+            ...(inlineCouponUsed && inlineCoupon ? { discount: inlineCouponCut, couponCode: inlineCoupon.code, couponPercent: inlineCoupon.percent || 0, couponOffer: couponLabel(inlineCoupon), couponDeliverySaving: inlineNormalDelivery - inlineDelivery } : {}),
             status: 'pending',
             createdAt: serverTimestamp(),
             orderType: 'direct_buy',
@@ -863,6 +905,8 @@ function App() {
             writeOrder: () => setDoc(doc(db, "orders", orderData.orderId), orderData),
             canClientUpdateStock: false,
           });
+          rememberPlacedOrder(orderData.customerPhone, orderData.orderId);
+          setAppliedProductCoupon(null);
           
           // Send confirmation email via PHP endpoint
           try {
@@ -954,6 +998,28 @@ function App() {
       console.log('Audio error:', e);
     }
   }, []);
+  // Incomplete order alert: two soft low notes, so it sounds different from a new order
+  const playIncompleteAlert = useCallback(() => {
+    try {
+      const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+      [523, 659].forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const t = ctx.currentTime + i * 0.18;
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0, t);
+        gain.gain.linearRampToValueAtTime(0.25, t + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.01, t + 0.25);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.26);
+      });
+    } catch (e) {
+      console.log("Audio error:", e);
+    }
+  }, []);
   // Global Quota Listener
   useEffect(() => {
     const handleQuotaExceeded = () => {
@@ -1028,6 +1094,7 @@ function App() {
         discount: Number(order.discount || 0),
         deliveryCharge: Number(order.deliveryCharge || 0),
         totalWeight: order.totalWeight !== undefined && order.totalWeight !== null ? Number(order.totalWeight) : 0.5,
+        status: order.status || "pending",
       });
       setIsEditingOrder(true);
     };
@@ -1066,9 +1133,12 @@ function App() {
       const discount = Math.max(0, Number(editingOrderData.discount !== undefined ? editingOrderData.discount : (selectedOrderForDetails.discount || 0)) || 0);
       const totalWeight = Math.max(0, Number(editingOrderData.totalWeight !== undefined ? editingOrderData.totalWeight : (selectedOrderForDetails.totalWeight || 0.5)) || 0);
       const total = Math.max(0, subtotal - discount + deliveryCharge);
-      const codAmount = (selectedOrderForDetails.codAmount === undefined || selectedOrderForDetails.codAmount === selectedOrderForDetails.total)
-        ? total
-        : selectedOrderForDetails.codAmount;
+      // Keep what was already paid; the courier collects the new remainder.
+      const payNow = getPaymentInfo(selectedOrderForDetails);
+      const payFields = paymentFields({ total }, payNow.state === "cod"
+        ? { state: "cod" }
+        : { state: payNow.state === "due" ? "due" : "partial", via: payNow.via, paidAmount: payNow.paid });
+      const codAmount = payFields.codAmount;
 
       const patch: Record<string, any> = {
         customerName: String(editingOrderData.customerName).trim(),
@@ -1082,20 +1152,34 @@ function App() {
         deliveryCharge,
         totalWeight,
         total,
+        ...payFields,
         codAmount
       };
 
       await updateDoc(doc(db, "orders", selectedOrderForDetails.id), patch);
-      
+
+      // One Save also applies the status chosen in the same window (stock, SMS and tracking
+      // run through the normal status path, after the edited items are stored).
+      const nextStatus = String(editingOrderData.status || selectedOrderForDetails.status || "pending");
+      const statusChanged = nextStatus !== (selectedOrderForDetails.status || "pending");
+      if (statusChanged) {
+        await handleUpdateOrderStatus(selectedOrderForDetails.id, nextStatus);
+      }
+
       const newOrderData = {
         ...selectedOrderForDetails,
-        ...patch
+        ...patch,
+        status: nextStatus,
       };
-      
-      setSelectedOrderForDetails(newOrderData);
-      setOrderHistory(prev => prev.map(o => o.id === selectedOrderForDetails.id ? newOrderData : o));
+      setOrderHistory(prev => prev.map(o => o.id === selectedOrderForDetails.id ? { ...o, ...patch, status: nextStatus } : o));
       setIsEditingOrder(false);
-      toast.success("অর্ডার সফলভাবে আপডেট হয়েছে!");
+      if (statusChanged) {
+        setSelectedOrderForDetails(null);
+        toast.success(`অর্ডার সেভ হয়েছে · ${nextStatus.charAt(0).toUpperCase()}${nextStatus.slice(1)}`);
+      } else {
+        setSelectedOrderForDetails(newOrderData);
+        toast.success("অর্ডার সফলভাবে আপডেট হয়েছে!");
+      }
     } catch (e) {
       console.error("Failed to update order details", e);
       alert("অর্ডার আপডেট করতে সমস্যা হয়েছে।");
@@ -1115,6 +1199,25 @@ function App() {
   const [inlineDistrictSearchWholesale, setInlineDistrictSearchWholesale] = useState("");
   const [couponCode, setCouponCode] = useState("");
   const [couponError, setCouponError] = useState("");
+  const [appliedProductCoupon, setAppliedProductCoupon] = useState<Coupon | null>(null);
+  // The coupon list is private to the admin: the shop only knows the coupon the customer applied
+  const couponPool = useMemo<Coupon[]>(() => (appliedProductCoupon ? [appliedProductCoupon] : []), [appliedProductCoupon]);
+  // Right before an order is saved: the admin may have stopped or changed the coupon since it was applied
+  const confirmCouponStillValid = async (): Promise<boolean> => {
+    if (!appliedProductCoupon) return true;
+    const fresh = currentCoupon(await lookupCoupon(appliedProductCoupon.code, couponPool), appliedProductCoupon);
+    if (!fresh) {
+      setAppliedProductCoupon(null);
+      toast.error("কুপনটি এখন আর চালু নেই, তাই ছাড় বাদ দেওয়া হয়েছে। নতুন মোট দেখে আবার অর্ডার করুন।");
+      return false;
+    }
+    if (JSON.stringify(fresh) !== JSON.stringify(appliedProductCoupon)) {
+      setAppliedProductCoupon(fresh);
+      toast("কুপনের ছাড় বদলেছে। নতুন মোট দেখে আবার অর্ডার করুন।");
+      return false;
+    }
+    return true;
+  };
   const [transactions, setTransactions] = useState<any[]>([]);
   
   
@@ -1360,21 +1463,15 @@ function App() {
     }
     setCheckingRewardPoints(true);
     try {
-      const q = query(collection(db, "orders"), where("customerPhone", "==", phone.trim()), where("status", "==", "Delivered"));
-      const snapshot = await getDocs(q);
-      let totalSpent = 0;
-      let totalPointsUsed = 0;
-      
-      snapshot.forEach(doc => {
-        const data = doc.data();
-        totalSpent += (data.total || 0);
-        totalPointsUsed += (data.pointsUsed || 0);
+      // Counted on the server: a customer's browser may not list orders by phone number.
+      // 1 point per ৳100 of delivered orders, 1 point = ৳1 off.
+      const res = await fetch("/api/reward-points", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone: phone.trim() }),
       });
-      
-      // Calculate: 1 point per 100 Tk spent. 1 point = 1 Tk discount.
-      // So 1000 Tk spent = 10 points.
-      const pointsEarned = Math.floor(totalSpent / 100);
-      const pointsAvailable = pointsEarned - totalPointsUsed;
+      const data = res.ok ? await res.json().catch(() => null) : null;
+      const pointsAvailable = Math.floor(Number(data?.points) || 0);
       setAvailableRewardPoints(pointsAvailable > 0 ? pointsAvailable : 0);
     } catch (e) {
       console.error("Error fetching reward points", e);
@@ -1540,6 +1637,7 @@ function App() {
             updatedAt: serverTimestamp(),
             date: new Date().toLocaleString("bn-BD"),
             type: checkoutItems.length > 0 && cartItems.length === 0 ? "buy_now_checkout" : "cart_checkout",
+            attribution: getStoredAttribution(),
             sessionId: sessionId,
             smsSent: false
           }, { merge: true }).catch(console.error);
@@ -1682,6 +1780,7 @@ function App() {
     promoPopupImage?: string;
     promoPopupLink?: string;
     productsUpdatedAt?: string;
+    coupons?: any[];
   } | null>(null);
   // Sync Site Config
   useEffect(() => {
@@ -1721,7 +1820,7 @@ checkoutWarningText: data.checkoutWarningText !== undefined ? data.checkoutWarni
           promoPopupEnabled: data.promoPopupEnabled || false,
           promoPopupImage: data.promoPopupImage || "",
           promoPopupLink: data.promoPopupLink || "",
-          productsUpdatedAt: data.productsUpdatedAt || "",
+          productsUpdatedAt: data.productsUpdatedAt || "", coupons: Array.isArray(data.coupons) ? data.coupons : [],
         });
       } else {
         const defaultConfig = {
@@ -1756,7 +1855,7 @@ checkoutWarningText: "প্রিয় গ্রাহক, ক্যাশ অন
           promoPopupEnabled: false,
           promoPopupImage: "",
           promoPopupLink: "",
-          productsUpdatedAt: "",
+          productsUpdatedAt: "", coupons: [],
         } as any;
         setSiteConfig(defaultConfig);
       }
@@ -1870,6 +1969,7 @@ checkoutWarningText: "প্রিয় গ্রাহক, ক্যাশ অন
     } catch {}
   }, [courierReports]);
   const autoCheckedCourierPhonesRef = useRef<Set<string>>(new Set());
+  const courierCheckInFlightRef = useRef<Set<string>>(new Set());
   const autoCheckPausedUntilRef = useRef<number>(0);
   const [autoCourierRetryTick, setAutoCourierRetryTick] = useState(0);
   const [loadingCourierReports, setLoadingCourierReports] = useState<Record<string, boolean>>({});
@@ -1880,6 +1980,9 @@ checkoutWarningText: "প্রিয় গ্রাহক, ক্যাশ অন
     const cleanPhone = phone.replace(/[^0-9]/g, "");
     const normalizedPhone = normalizeBdPhone(phone) || cleanPhone;
     if (!normalizedPhone) return;
+    // A check already running for this number: a second tap must not spend another search.
+    if (courierCheckInFlightRef.current.has(normalizedPhone)) return;
+    courierCheckInFlightRef.current.add(normalizedPhone);
     autoCheckedCourierPhonesRef.current.add(normalizedPhone);
     setLoadingCourierReports(prev => ({
       ...prev,
@@ -1891,7 +1994,16 @@ checkoutWarningText: "প্রিয় গ্রাহক, ক্যাশ অন
       const headers = await getAdminAuthHeaders(false);
       const refreshSuffix = forceRefresh ? "?refresh=1" : "";
       const response = await axios.get(`/api/courier/steadfast/fraud/${encodeURIComponent(normalizedPhone)}${refreshSuffix}`, { headers });
+      if (response.data?.notChecked) return;
       const parsedData = parseClientCourierFraudReport(response.data);
+      if (parsedData && forceRefresh) {
+        const used = Number(response.data?.checksToday) || 0;
+        toast.success(
+          response.data?.cached
+            ? "এইমাত্র চেক করা ফলাফল দেখানো হলো (নতুন সার্চ খরচ হয়নি)"
+            : `Steadfast চেক হয়েছে${used ? ` · আজ ${used}টি সার্চ` : ""}`,
+        );
+      }
       if (parsedData) {
         setCourierReports(prev => ({
           ...prev,
@@ -1911,6 +2023,7 @@ checkoutWarningText: "প্রিয় গ্রাহক, ক্যাশ অন
           : err.response?.data?.error || err.response?.data?.message || "কুরিয়ার ডাটা ফেচ করতে সমস্যা হয়েছে";
       toast.error(errMsg);
     } finally {
+      courierCheckInFlightRef.current.delete(normalizedPhone);
       setLoadingCourierReports(prev => ({
         ...prev,
         [phone]: false,
@@ -2312,6 +2425,7 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
             updatedAt: serverTimestamp(),
             date: new Date().toLocaleString("bn-BD"),
             type: "inline_checkout",
+            attribution: getStoredAttribution(),
             sessionId: inlineSessionId,
             smsSent: false
           }, { merge: true }).catch(console.error);
@@ -2346,6 +2460,7 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
           updatedAt: serverTimestamp(),
           date: new Date().toLocaleString("bn-BD"),
           type: "landing_checkout",
+          attribution: getStoredAttribution(),
           sessionId: landingSessionId,
           smsSent: false
         }, { merge: true }).catch(console.error);
@@ -2602,6 +2717,18 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
   }, [user, isAdmin, resolvedAdminAccess.adminViewMode]);
 
   const [isAdminVerified, setIsAdminVerified] = useState(false);
+  // The private coupon list, for checking website orders in the order details (admins only)
+  const adminCouponsLive = useAdminCoupons(isAdminVerified);
+  const adminCoupons = useMemo(() => adminCouponsLive ?? [], [adminCouponsLive]);
+  /** true when the order adds up, or the admin chose to go on anyway */
+  const confirmMispricedOrder = (order: any): boolean => {
+    if (!order) return true;
+    const problems = orderPriceProblems(order, products, adminCoupons);
+    if (!problems.length) return true;
+    return window.confirm(
+      `সতর্কতা: এই অর্ডারের দাম সাইটের দামের সাথে মেলে না\n\n• ${problems.join("\n• ")}\n\nকাস্টমারের সাথে দাম নিশ্চিত করেছেন? তবুও এগিয়ে যেতে OK চাপুন।`,
+    );
+  };
   const [is2FAPending, setIs2FAPending] = useState(false);
   const [adminOTPInput, setAdminOTPInput] = useState("");
   const [adminOTPSent, setAdminOTPSent] = useState(false);
@@ -3520,7 +3647,7 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
     return () => window.removeEventListener("popstate", handlePopState);
   }, [products, categories, selectedCategory, selectedSubcategory, completedOrderReceipt]);
   const [adminTab, setAdminTab] = useState<
-    "analytics" | "orders" | "products" | "categories" | "settings" | "refunds" | "users" | "support" | "campaigns" | "incomplete_orders" | "bulk_sms" | "profit_analysis"
+    "analytics" | "orders" | "products" | "categories" | "settings" | "refunds" | "users" | "support" | "campaigns" | "incomplete_orders" | "bulk_sms" | "coupons" | "profit_analysis"
   >("analytics");
 
   // ---- /dashboard link: the admin panel has its own address, so a refresh keeps you on it ----
@@ -3891,8 +4018,41 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
     });
     let unsubIncompleteOrders = () => {};
     if (isAdmin) {
-      const incOrdersQuery = query(collection(db, "incomplete_orders"), orderBy("updatedAt", "desc"), limit(200));
+      const incOrdersQuery = query(collection(db, "incomplete_orders"), orderBy("updatedAt", "desc"), limit(300));
+      let firstIncompleteSnapshot = true;
+      const seenIncompleteIds = new Set<string>();
       unsubIncompleteOrders = onSnapshot(incOrdersQuery, (snapshot) => {
+        // New incomplete order (a customer left their number): sound + message, never on the first load
+        // (a record is saved while the number is still being typed, so wait for a full number)
+        const fresh = snapshot.docChanges().filter((ch) => {
+          const id = ch.doc.id;
+          if (firstIncompleteSnapshot) {
+            seenIncompleteIds.add(id);
+            return false;
+          }
+          if (ch.type === "removed" || seenIncompleteIds.has(id) || ch.doc.metadata.hasPendingWrites) return false;
+          const data = ch.doc.data() as any;
+          if (normalizeBdPhone(String(data.phone || "")).length < 11 || data.archived === true) return false;
+          seenIncompleteIds.add(id);
+          return true;
+        });
+        firstIncompleteSnapshot = false;
+        if (fresh.length > 0) {
+          const d = fresh[0].doc.data() as any;
+          const who = `${d.name && d.name !== "অজ্ঞাত ক্রেতা" ? d.name + " · " : ""}${d.phone || ""}`;
+          const item = d.items?.[0]?.name ? ` · ${String(d.items[0].name).slice(0, 40)}` : "";
+          toast(`নতুন ইনকমপ্লিট অর্ডার${fresh.length > 1 ? ` (${fresh.length}টি)` : ""}: ${who}${item}`, {
+            id: "new-incomplete",
+            duration: 6000,
+            icon: "🛒",
+          });
+          playIncompleteAlert();
+          try {
+            if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.visibilityState !== "visible") {
+              new Notification("নতুন ইনকমপ্লিট অর্ডার", { body: `${who}${item}`, tag: "ishopbd-incomplete" });
+            }
+          } catch {}
+        }
         const list = snapshot.docs.map(d => {
           const data = d.data() as any;
           return {
@@ -4056,6 +4216,7 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
             // 1. Try WhatsApp dispatch first (free up to 1,000 conversations/month on Meta Cloud API)
             let sentViaWhatsApp = false;
             try {
+              if (!hasNodeApi()) throw new Error("dev-only route"); // live site has no WhatsApp sender: use SMS
               const waRes = await fetch("/api/send-whatsapp", {
                 method: "POST",
                 headers: adminHeaders,
@@ -4782,6 +4943,11 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
         isFlashSale: !!editingProduct.isFlashSale,
         isPublished: editingProduct.isPublished !== false,
         flashSaleEndDate: editingProduct.flashSaleEndDate || "",
+        showSizeGuide: !!editingProduct.showSizeGuide,
+        sizeGuideData: (() => {
+          const rows = cleanSizeRows(editingProduct.sizeGuideData?.rows);
+          return rows.length ? { rows } : null;
+        })(),
         createdAt: editingProduct.id
           ? editingProduct.createdAt
           : serverTimestamp(),
@@ -5764,15 +5930,51 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
   };
 // Remove unused client-side SDK initialization
 // const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+  // Who is chatting: the name and number the customer typed in the chat, or what the shop
+  // already knows (account, saved delivery details). Kept on this device.
+  const [storedChatIdentity, setStoredChatIdentity] = useState<{ name: string; phone: string }>(() => {
+    try {
+      const r = JSON.parse(localStorage.getItem("ishopbd_chat_identity") || "null");
+      if (r && typeof r.name === "string") return { name: r.name, phone: String(r.phone || "") };
+    } catch {}
+    return { name: "", phone: "" };
+  });
+  const chatIdentity = useMemo(() => {
+    const profileName = String(userProfile?.displayName || savedProfiles?.[0]?.name || checkoutName || "").trim();
+    const profilePhone = normalizeBdPhone(String(userProfile?.phone || savedProfiles?.[0]?.phone || checkoutPhone || ""));
+    return {
+      name: storedChatIdentity.name.trim() || profileName,
+      phone: normalizeBdPhone(storedChatIdentity.phone) || profilePhone,
+    };
+  }, [storedChatIdentity, userProfile?.displayName, userProfile?.phone, savedProfiles, checkoutName, checkoutPhone]);
+  const saveChatIdentity = async (identity: { name: string; phone: string }) => {
+    const clean = { name: identity.name.trim().slice(0, 60), phone: normalizeBdPhone(identity.phone) };
+    setStoredChatIdentity(clean);
+    try {
+      localStorage.setItem("ishopbd_chat_identity", JSON.stringify(clean));
+    } catch {}
+    // Put the name on a chat that already exists, so the admin sees who it is
+    const chatId = user?.uid || sessionId;
+    try {
+      const ref = doc(db, "support_chats", chatId);
+      const snap = await getDoc(ref);
+      if (snap.exists()) await updateDoc(ref, { userName: clean.name, userPhone: clean.phone });
+    } catch {}
+  };
+
   const saveChatMessage = async (chatId: string, newMessage: any, lastMessageText: string) => {
     const chatPath = `support_chats/${chatId}`;
     const chatRef = doc(db, "support_chats", chatId);
+    const who = {
+      userName: chatIdentity.name || userProfile?.displayName || "Guest",
+      userPhone: chatIdentity.phone || "",
+    };
     try {
       const chatDoc = await getDoc(chatRef);
       if (!chatDoc.exists()) {
         await setDoc(chatRef, {
           userId: chatId,
-          userName: userProfile?.displayName || "Guest",
+          ...who,
           lastMessage: lastMessageText,
           lastMessageAt: new Date().toISOString(),
           unreadByAdmin: true,
@@ -5788,6 +5990,7 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
           lastMessage: lastMessageText,
           lastMessageAt: new Date().toISOString(),
           unreadByAdmin: true,
+          ...(chatIdentity.name ? who : {}),
         });
       }
     } catch (err: any) {
@@ -5809,7 +6012,7 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
       text: userText,
       replyTo: chatReplyingTo ? (chatReplyingTo.text || "Media") : null,
       senderId: chatId,
-      senderName: userProfile?.displayName || "Customer",
+      senderName: chatIdentity.name || userProfile?.displayName || "Customer",
       isAdmin: false,
       createdAt: new Date().toISOString(),
       reactions: {}
@@ -5925,76 +6128,35 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
       console.error("Reaction error:", err);
     }
   };
-  const handleVoiceToggle = async () => {
-    if (isRecording) {
-      if (mediaRecorder) {
-        mediaRecorder.stop();
-        // Stop all tracks to release microphone
-        mediaRecorder.stream.getTracks().forEach(track => track.stop());
-        setIsRecording(false);
-      }
-    } else {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: true,
-        });
-        
-        // Check for supported mime types for better cross-browser compatibility
-        const mimeTypes = [
-          "audio/webm;codecs=opus",
-          "audio/webm",
-          "audio/ogg;codecs=opus",
-          "audio/mp4",
-          "audio/aac"
-        ];
-        const supportedMimeType = mimeTypes.find(type => MediaRecorder.isTypeSupported(type));
-        
-        const recorder = new MediaRecorder(stream, supportedMimeType ? { mimeType: supportedMimeType } : {});
-        const chunks: Blob[] = [];
-        recorder.ondataavailable = (e) => {
-          if (e.data && e.data.size > 0) {
-            chunks.push(e.data);
-          }
-        };
-        recorder.onstop = async () => {
-          if (chunks.length === 0) return;
-          
-          const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
-          const reader = new FileReader();
-          reader.readAsDataURL(blob);
-          reader.onloadend = async () => {
-            const base64Audio = reader.result as string;
-            
-            const chatId = user?.uid || sessionId;
-            const newMessage = {
-              audio: base64Audio,
-              senderId: chatId,
-              senderName: userProfile?.displayName || "Customer",
-              isAdmin: false,
-              createdAt: new Date().toISOString(),
-            };
-            await saveChatMessage(chatId, newMessage, "ভয়েস মেসেজ (Voice Message)");
-            const aiMessage = {
-              text: "আপনার ভয়েস মেসেজ পাওয়া গেছে। আমরা শীঘ্রই এটি শুনে আপনার সাথে যোগাযোগ করব।",
-              senderId: "ai_assistant",
-              senderName: "i SHOP BD AI",
-              isAdmin: true,
-              createdAt: new Date().toISOString(),
-            };
-            const chatRef = doc(db, "support_chats", chatId);
-            await updateDoc(chatRef, {
-              messages: arrayUnion(aiMessage),
-            });
-          };
-        };
-        recorder.start();
-        setMediaRecorder(recorder);
-        setIsRecording(true);
-      } catch (err) {
-        console.error("Mic access denied", err);
-        alert("সার্ভারে ডাটা সেভ/ডিলিট করতে সমস্যা হয়েছে। দয়া করে আপনার ইন্টারনেট কানেকশন চেক করুন অথবা আবার লগইন করুন।");
-      }
-    }
+  // Customer voice message (recorded inside ChatModal; this only saves it)
+  const handleVoiceToggle = async (audio: string, seconds: number) => {
+    const chatId = user?.uid || sessionId;
+    const newMessage = {
+      id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
+      audio,
+      audioSeconds: seconds,
+      senderId: chatId,
+      senderName: chatIdentity.name || userProfile?.displayName || "Customer",
+      isAdmin: false,
+      createdAt: new Date().toISOString(),
+      reactions: {},
+    };
+    await saveChatMessage(chatId, newMessage, `🎤 ভয়েস মেসেজ (${seconds} সেকেন্ড)`);
+    if (chatMessages.some((m: any) => m?.senderId === "ai_assistant" && m?.audioAck)) return;
+    try {
+      await updateDoc(doc(db, "support_chats", chatId), {
+        messages: arrayUnion({
+          id: "ai_" + Date.now().toString(),
+          text: "আপনার ভয়েস মেসেজ পাওয়া গেছে। আমাদের টিম শুনে শীঘ্রই উত্তর দেবে।",
+          senderId: "ai_assistant",
+          senderName: "i SHOP BD",
+          isAdmin: true,
+          audioAck: true,
+          createdAt: new Date().toISOString(),
+          reactions: {},
+        }),
+      });
+    } catch {}
   };
   const handleImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -6014,7 +6176,7 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
         const newMessage = {
           image: url,
           senderId: chatId,
-          senderName: userProfile?.displayName || "Customer",
+          senderName: chatIdentity.name || userProfile?.displayName || "Customer",
           isAdmin: false,
           createdAt: new Date().toISOString(),
         };
@@ -6037,56 +6199,26 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
       alert("ছবি প্রসেস করতে সমস্যা হয়েছে।");
     }
   };
-  const handleAdminVoiceToggle = async () => {
-    if (isAdminRecording && adminMediaRecorder) {
-      adminMediaRecorder.stop();
-      setIsAdminRecording(false);
-    } else {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        const mimeTypes = ["audio/webm", "audio/mp4", "audio/ogg", "audio/mpeg"];
-        const supportedMimeType = mimeTypes.find(type => MediaRecorder.isTypeSupported(type));
-        const recorder = new MediaRecorder(stream, supportedMimeType ? { mimeType: supportedMimeType } : {});
-        const chunks: Blob[] = [];
-        recorder.ondataavailable = (e) => {
-          if (e.data && e.data.size > 0) {
-            chunks.push(e.data);
-          }
-        };
-        recorder.onstop = async () => {
-          if (chunks.length === 0) return;
-          const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
-          const reader = new FileReader();
-          reader.readAsDataURL(blob);
-          reader.onloadend = async () => {
-            const base64Audio = reader.result as string;
-            if (!selectedChat) return;
-            const chatRef = doc(db, "support_chats", selectedChat.id);
-            const newMessage = {
-              id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
-              audio: base64Audio,
-              senderId: user?.uid,
-              senderName: `${isMasterAdmin ? "Admin" : "Mod"}: ${userProfile?.displayName || "Support"}`,
-              isAdmin: true,
-              createdAt: new Date().toISOString(),
-              reactions: {}
-            };
-            await updateDoc(chatRef, {
-              messages: arrayUnion(newMessage),
-              lastMessage: "Voice Message",
-              lastMessageAt: new Date().toISOString(),
-              unreadByUser: true
-            });
-          };
-        };
-        recorder.start();
-        setAdminMediaRecorder(recorder);
-        setIsAdminRecording(true);
-      } catch (err) {
-        console.error("Mic access denied", err);
-        alert("মাইক্রোফোনের এক্সেস পাওয়া যায়নি!");
-      }
-    }
+  // Admin voice reply (recorded inside the Support tab; this only saves it)
+  const handleAdminVoiceToggle = async (audio: string, seconds: number) => {
+    if (!selectedChat) return;
+    const newMessage = {
+      id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
+      audio,
+      audioSeconds: seconds,
+      senderId: user?.uid,
+      senderName: `${isMasterAdmin ? "Admin" : "Mod"}: ${userProfile?.displayName || "Support"}`,
+      isAdmin: true,
+      createdAt: new Date().toISOString(),
+      reactions: {},
+    };
+    await updateDoc(doc(db, "support_chats", selectedChat.id), {
+      messages: arrayUnion(newMessage),
+      lastMessage: `🎤 ভয়েস মেসেজ (${seconds} সেকেন্ড)`,
+      lastMessageAt: new Date().toISOString(),
+      unreadByUser: true,
+      unreadByAdmin: false,
+    });
   };
   const handleAdminChatImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -6286,6 +6418,7 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
 
       // 1. Try Backend API via Firebase Admin SDK
       try {
+        if (!hasNodeApi()) throw new Error("dev-only route"); // live site: straight to the database
         const res = await fetch("/api/reviews", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -6328,6 +6461,7 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
   const fetchAdminReviews = useCallback(async () => {
     setIsAdminReviewsLoading(true);
     try {
+      if (!hasNodeApi()) throw new Error("dev-only route"); // live site: straight to the database
       const res = await fetch("/api/admin/reviews");
       if (res.ok) {
         const data = await res.json();
@@ -6378,6 +6512,7 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
     try {
       let updated = false;
       try {
+        if (!hasNodeApi()) throw new Error("dev-only route"); // live site: straight to the database
         const res = await fetch("/api/admin/reviews/status", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -6409,6 +6544,7 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
     try {
       let updated = false;
       try {
+        if (!hasNodeApi()) throw new Error("dev-only route"); // live site: straight to the database
         const res = await fetch("/api/admin/reviews/status", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -6440,6 +6576,7 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
     try {
       let deleted = false;
       try {
+        if (!hasNodeApi()) throw new Error("dev-only route"); // live site: straight to the database
         const res = await fetch("/api/admin/reviews", {
           method: "DELETE",
           headers: { "Content-Type": "application/json" },
@@ -6501,8 +6638,8 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
       setIsReviewsLoading(false);
     }, 2500);
 
-    // 1. Fetch via REST API fallback for instant resolution
-    fetch(`/api/reviews?productId=${encodeURIComponent(productId)}`)
+    // 1. Fetch via REST API fallback for instant resolution (dev server only: the live site has no such route)
+    if (hasNodeApi()) fetch(`/api/reviews?productId=${encodeURIComponent(productId)}`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data && data.success && Array.isArray(data.reviews)) {
@@ -6624,10 +6761,28 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
     hasResolvedInitialUrlRef.current = true;
   }, [products, openProductDetails, isAdmin, isMasterAdmin]);
 
-  const handleApplyCoupon = () => {
+  const handleApplyCoupon = async (itemsOverride?: any) => {
     const code = couponCode.trim().toUpperCase();
     if (!code) {
-      toast.error("Please enter a coupon code!");
+      toast.error("কুপন কোড লিখুন");
+      return;
+    }
+    // Product coupons made in the admin panel (percentage off chosen products)
+    const couponItems = Array.isArray(itemsOverride) ? itemsOverride : checkoutItems;
+    // Asks the server about this one code (the list is not public); dev server: the old public list
+    const matches = await lookupCoupon(code, siteConfig?.coupons || []);
+    const found = checkCouponCode(matches, code, couponItems);
+    const knownProductCode = matches.some((c: any) => String(c.code || "").toUpperCase() === code);
+    if (found.coupon) {
+      setAppliedProductCoupon(found.coupon);
+      setCouponError("");
+      setCouponCode("");
+      toast.success(`${found.coupon.code}: ${couponLabel(found.coupon)} যোগ হয়েছে`);
+      return;
+    }
+    if (knownProductCode || Array.isArray(itemsOverride)) {
+      setCouponError(found.error);
+      toast.error(found.error);
       return;
     }
     // Default to ISHOPBD5 if config not loaded
@@ -6638,9 +6793,9 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
       setCouponCode(""); 
       toast.success("Verification successful.");
     } else {
-      setCouponError("Invalid coupon code!");
+      setCouponError("এই কুপন কোডটি সঠিক নয়");
       setAppliedCoupon(null);
-      toast.error("Invalid coupon code!");
+      toast.error("এই কুপন কোডটি সঠিক নয়");
     }
   };
   const handleWhatsAppOrder = () => {
@@ -6656,10 +6811,13 @@ let message = `আসসালামু আলাইকুম, আমি ${shopN
       message += `   মূল্য: ৳${item.product.price * item.quantity}\n\n`;
     });
     const subtotal = checkoutItems.reduce((acc, curr) => acc + getProductPrice(curr.product, curr.quantity) * curr.quantity, 0);
-    const delivery = getDeliveryCharge(checkoutItems, deliveryArea, appliedCoupon);
-    const total = subtotal + (appliedCoupon ? 0 : delivery);
+    const waCoupon = currentCoupon(couponPool, appliedProductCoupon);
+    const waCut = couponDiscount(checkoutItems, waCoupon, (it: any) => getProductPrice(it.product, it.quantity));
+    const delivery = couponDeliveryCharge(getDeliveryCharge(checkoutItems, deliveryArea, appliedCoupon), waCoupon, checkoutItems);
+    const total = subtotal + (appliedCoupon ? 0 : delivery) - waCut;
     message += `Subtotal: ৳${subtotal}\n`;
-    message += `ডেলিভারি চার্জ: ৳${delivery}${appliedCoupon ? ' (ফ্রি)' : ''}\n`;
+    message += `ডেলিভারি চার্জ: ৳${delivery}${appliedCoupon || delivery === 0 ? ' (ফ্রি)' : ''}\n`;
+    if (waCoupon) message += `কুপন: ${waCoupon.code} (${couponLabel(waCoupon)})${waCut > 0 ? ` -৳${waCut}` : ''}\n`;
     message += `সর্বমোট: ৳${total}\n\n`;
     message += `
 : ${window.location.origin}`;
@@ -6701,10 +6859,16 @@ let message = `আসসালামু আলাইকুম, আমি ${shopN
       toast.error("Please enter your complete address.");
       return;
     }
+    if (!confirmAnotherOrder(phone)) return;
     setIsLandingSubmitting(true);
+    if (!(await confirmCouponStillValid())) {
+      setIsLandingSubmitting(false);
+      return;
+    }
     try {
       const orderId = "ORD-" + Date.now().toString().slice(-6) + Math.floor(100 + Math.random() * 900);
-      const deliveryCharge = getDeliveryCharge([{product: landingProduct, quantity: 1}], landingArea, null);
+      const landingLine = [{ product: landingProduct, quantity: 1 }];
+      const normalLandingDelivery = getDeliveryCharge(landingLine, landingArea, null);
       const lCfg = (landingProduct as any).landingConfig || {};
       const lPackages = lCfg.packages || [];
       let subtotal = lCfg.priceOverride ? Number(lCfg.priceOverride) : Number(landingProduct.price || 0);
@@ -6716,7 +6880,12 @@ let message = `আসসালামু আলাইকুম, আমি ${shopN
           pkgName = ` (${lPackages[idx].weight})`;
         }
       }
-      const total = subtotal + deliveryCharge;
+      // Coupon (free delivery, a set delivery charge, percent or taka off), on this page's own price
+      const landingCoupon = currentCoupon(couponPool, appliedProductCoupon);
+      const landingCouponCut = couponDiscount(landingLine, landingCoupon, () => subtotal);
+      const deliveryCharge = couponDeliveryCharge(normalLandingDelivery, landingCoupon, landingLine);
+      const landingCouponUsed = Boolean(landingCoupon) && (landingCouponCut > 0 || deliveryCharge < normalLandingDelivery);
+      const total = subtotal + deliveryCharge - landingCouponCut;
       const finalAddress = `${address}, ${landingThana}, ${landingDistrict}`;
       const orderData = {
         orderId,
@@ -6725,10 +6894,14 @@ let message = `আসসালামু আলাইকুম, আমি ${shopN
         customerPhone: phone,
         address: finalAddress,
         paymentMethod: "cod",
+        paymentStatus: "cod",
+        paidAmount: 0,
+        codAmount: total,
         deliveryCharge,
         deliveryArea: landingArea,
         subtotal,
         total,
+        ...(landingCouponUsed && landingCoupon ? { discount: landingCouponCut, couponCode: landingCoupon.code, couponPercent: landingCoupon.percent || 0, couponOffer: couponLabel(landingCoupon), couponDeliverySaving: normalLandingDelivery - deliveryCharge } : {}),
         status: "pending",
         createdAt: serverTimestamp(),
         date: new Date().toLocaleString("bn-BD"),
@@ -6754,6 +6927,8 @@ let message = `আসসালামু আলাইকুম, আমি ${shopN
       };
       const docRef = await addDoc(collection(db, "orders"), orderData);
       notifyAdminsOnNewOrder(docRef.id, total);
+      rememberPlacedOrder(phone, orderId);
+      setAppliedProductCoupon(null);
 
       try {
         axios.post("/api/confirm-order", orderData).catch(() => {});
@@ -7136,7 +7311,11 @@ const handleSaveQuickEdit = async () => {
         discount: payload.discount,
         subtotal: payload.subtotal,
         total: payload.total,
-        codAmount: payload.total,
+        // bKash / Nagad chosen here means the customer has already paid.
+        paymentStatus: payload.paymentMethod === "cod" ? "cod" : "paid",
+        paidAmount: payload.paymentMethod === "cod" ? 0 : payload.total,
+        paidVia: payload.paymentMethod === "cod" ? null : payload.paymentMethod,
+        codAmount: payload.paymentMethod === "cod" ? payload.total : 0,
         paymentMethod: payload.paymentMethod,
         transId: payload.paymentMethod !== "cod" ? (payload.transId || "N/A") : "N/A",
         note: payload.note,
@@ -7174,7 +7353,9 @@ const handleSaveQuickEdit = async () => {
         source: isAdminCreated ? "admin_phone_order" : "incomplete_order_recovered",
         orderType: isAdminCreated ? "phone_order" : undefined,
         createdByAdmin: isAdminCreated ? (user?.email || user?.uid || "admin") : undefined,
+        orderReference: isAdminCreated ? payload.orderReference || null : null,
         recoveredFromIncompleteId: isAdminCreated ? null : incompleteOrder?.id || null,
+        attribution: isAdminCreated ? null : incompleteOrder?.attribution || null,
         purchaseTracked: payload.status === "confirmed",
       };
 
@@ -7185,7 +7366,8 @@ const handleSaveQuickEdit = async () => {
       await setDoc(doc(db, "orders", orderId), newOrder);
 
       if (incompleteOrder?.id && !isAdminCreated) {
-        await deleteDoc(doc(db, "incomplete_orders", incompleteOrder.id)).catch(() => {});
+        // Keep the record (and its notes) in the archive instead of deleting it
+        await archiveIncomplete(incompleteOrder.id, "ordered", { convertedOrderId: orderId }).catch(() => {});
         setIncompleteOrders((prev) => prev.filter((item) => item.id !== incompleteOrder.id));
       }
 
@@ -7253,6 +7435,8 @@ ${productNames}
     newStatus: string,
   ) => {
     if (isQuotaExceeded) return;
+    // A website order whose prices do not add up is not confirmed or shipped without a second look
+    if (["confirmed", "processing", "shipped"].includes(newStatus) && !confirmMispricedOrder(orderHistory.find((o) => o.id === orderId))) return;
     try {
       const isCancelledOrReturned = newStatus === "cancelled" || newStatus === "returned";
         const updated = orderHistory.map((o) =>
@@ -7376,27 +7560,37 @@ ${productNames}
       alert("ডাটাবেস আপডেট ফেইল করেছে: " + (err.message || String(err)));
     }
   };
+  // Payment: a plain method string (old callers) or { state, via, paidAmount, transId }.
   const handleUpdatePaymentMethod = async (
     orderId: string,
-    newMethod: string,
+    change: string | PaymentUpdate,
   ) => {
     if (isQuotaExceeded) return;
+    const current = orderHistory.find((o) => o.id === orderId);
+    const fields: Record<string, any> =
+      typeof change === "string" ? { paymentMethod: change } : paymentFields(current || {}, change);
+    // Show the change at once (Firestore keeps the write queued if the connection is slow).
+    const before = current ? { ...current } : null;
+    const apply = (patch: Record<string, any>) => {
+      setOrderHistory((prev) => {
+        const next = prev.map((o) => (o.id === orderId ? { ...o, ...patch } : o));
+        try {
+          localStorage.setItem("ishopbd_orders", JSON.stringify(next));
+        } catch (e) {
+          console.warn("Failed to save orders to localStorage:", e);
+        }
+        return next;
+      });
+      setSelectedOrderForDetails((prev: any) => (prev && prev.id === orderId ? { ...prev, ...patch } : prev));
+    };
+    apply(fields);
     try {
-      const updated = orderHistory.map((o) =>
-        o.id === orderId ? { ...o, paymentMethod: newMethod } : o,
-      );
-      setOrderHistory(updated);
-      try {
-        localStorage.setItem("ishopbd_orders", JSON.stringify(updated));
-      } catch (e) {
-        console.warn("Failed to save orders to localStorage:", e);
-      }
-      const orderRef = doc(db, "orders", orderId);
-      await updateDoc(orderRef, { paymentMethod: newMethod });
-      toast.success("পেমেন্ট মেথড আপডেট করা হয়েছে!");
+      await updateDoc(doc(db, "orders", orderId), fields);
+      toast.success("পেমেন্ট সেভ হয়েছে");
     } catch (err) {
-      console.error("Failed to update payment method", err);
-      toast.error("পেমেন্ট মেথড আপডেট করতে সমস্যা হয়েছে।");
+      console.error("Failed to update payment", err);
+      if (before) apply(Object.fromEntries(Object.keys(fields).map((k) => [k, before[k] ?? null])));
+      toast.error("পেমেন্ট সেভ করা যায়নি। আবার চেষ্টা করুন।");
     }
   };
   const [isSyncingCourier, setIsSyncingCourier] = useState(false);
@@ -7476,6 +7670,7 @@ ${productNames}
   };
 
   const sendToCourier = (order: any) => {
+    if (!confirmMispricedOrder(order)) return;
     setCourierSelection({
       order,
       service: "Steadfast",
@@ -7672,6 +7867,7 @@ ${productNames}
           receiptRef={receiptRef}
           handleDownloadReceipt={handleDownloadReceipt}
           isDownloadingReceipt={isDownloadingReceipt}
+          coupon={{ coupons: couponPool, applied: appliedProductCoupon, code: couponCode, setCode: setCouponCode, error: couponError, apply: (items: any[]) => handleApplyCoupon(items), remove: () => setAppliedProductCoupon(null) }}
         />
       </React.Suspense>
     );
@@ -7742,6 +7938,25 @@ ${productNames}
                 <span className="hidden sm:inline">স্টিকার প্রিন্ট</span>
               </button>
               
+              <button
+                type="button"
+                onClick={async () => {
+                  const ids = [...selectedOrderIds];
+                  if (!window.confirm(`${ids.length}টি অর্ডার রিসাইকেল বিনে পাঠাবেন? পরে Recycle Bin থেকে ফেরত আনা যাবে।`)) return;
+                  const at = new Date().toISOString();
+                  setOrderHistory((prev) => prev.map((o) => (ids.includes(o.id) ? { ...o, deleted: true, deletedAt: at } : o)));
+                  setSelectedOrderIds([]);
+                  const results = await Promise.allSettled(ids.map((id) => updateDoc(doc(db, "orders", String(id)), { deleted: true, deletedAt: at })));
+                  const failed = results.filter((r) => r.status === "rejected").length;
+                  if (failed) toast.error(`${failed}টি অর্ডার সরানো যায়নি, আবার চেষ্টা করুন।`);
+                  else toast.success(`${ids.length}টি অর্ডার রিসাইকেল বিনে পাঠানো হয়েছে।`);
+                }}
+                className="bg-red-50 text-red-600 border border-red-200 px-4 py-2.5 rounded-xl font-bold text-sm shadow-sm transition-all active:scale-95 flex items-center gap-2 cursor-pointer"
+                title="বাছাই করা অর্ডার রিসাইকেল বিনে পাঠান"
+              >
+                <Trash2 size={16} />
+                <span className="hidden sm:inline">রিসাইকেল বিন</span>
+              </button>
               <button 
                 onClick={() => setSelectedOrderIds([])}
                 className="p-2.5 bg-gray-100 text-gray-500 hover:bg-gray-200 rounded-xl transition-all"
@@ -8479,9 +8694,9 @@ ${productNames}
               <p className="text-sm font-bold text-gray-500 animate-pulse font-sans">Loading campaign, please wait...</p>
             </div>
           ) : isCheckoutOpen ? (
-            <CheckoutModal {...{ ALL_DISTRICTS, availableRewardPoints, calculateTotal, checkoutAddress, checkoutDistrict, checkoutDistrictSearch, checkoutItems, checkoutName, checkoutNote, checkoutPhone, checkoutPhoneFocused, getProductPrice, handleConfirmOrder, isApplyingRewardPoints, isCheckoutDistrictOpen, isOrderProcessing, isOrderSuccess, openProductDetails, paymentMethod, setPaymentMethod, removeItem, savedProfiles, setCheckoutAddress, setCheckoutDistrict, setCheckoutDistrictSearch, setCheckoutName, setCheckoutNote, setCheckoutPhone, setCheckoutPhoneFocused, setIsApplyingRewardPoints, setIsCheckoutDistrictOpen, setIsCheckoutOpen, t, toBengaliNumber, updateQuantity, isCheckoutOpen, checkoutFirstName, setCheckoutFirstName, checkoutLastName, setCheckoutLastName, checkoutThana, setCheckoutThana, checkoutEmail, setCheckoutEmail, districtThanaMap, couponCode, setCouponCode, couponError, handleApplyCoupon, appliedCoupon, setAppliedCoupon, getDeliveryCharge, deliveryArea, setDeliveryArea, siteConfig }} />
+            <CheckoutModal {...{ ALL_DISTRICTS, availableRewardPoints, calculateTotal, checkoutAddress, checkoutDistrict, checkoutDistrictSearch, checkoutItems, checkoutName, checkoutNote, checkoutPhone, checkoutPhoneFocused, getProductPrice, handleConfirmOrder, isApplyingRewardPoints, isCheckoutDistrictOpen, isOrderProcessing, isOrderSuccess, openProductDetails, paymentMethod, setPaymentMethod, removeItem, savedProfiles, setCheckoutAddress, setCheckoutDistrict, setCheckoutDistrictSearch, setCheckoutName, setCheckoutNote, setCheckoutPhone, setCheckoutPhoneFocused, setIsApplyingRewardPoints, setIsCheckoutDistrictOpen, setIsCheckoutOpen, t, toBengaliNumber, updateQuantity, isCheckoutOpen, checkoutFirstName, setCheckoutFirstName, checkoutLastName, setCheckoutLastName, checkoutThana, setCheckoutThana, checkoutEmail, setCheckoutEmail, districtThanaMap, couponCode, setCouponCode, couponError, handleApplyCoupon, appliedCoupon, setAppliedCoupon, deliveryArea, setDeliveryArea, siteConfig }} getDeliveryCharge={(items: any[], area: any, legacy: any) => couponDeliveryCharge(getDeliveryCharge(items, area, legacy), currentCoupon(couponPool, appliedProductCoupon), items)} productCoupon={currentCoupon(couponPool, appliedProductCoupon)} productCouponCut={couponDiscount(checkoutItems, currentCoupon(couponPool, appliedProductCoupon), (it: any) => getProductPrice(it.product, it.quantity))} productCouponApplies={couponApplies(checkoutItems, currentCoupon(couponPool, appliedProductCoupon))} onRemoveProductCoupon={() => setAppliedProductCoupon(null)} />
           ) : isProductDetailsOpen && selectedProduct ? (
-            <ProductDetails {...{ products, selectedProduct, setIsProductDetailsOpen, handleLikeProduct, likedProducts, ZoomableImage, modalDisplayImage, setModalDisplayImage, setUserInteractedWithGallery, getProductPrice, tempSelectedQty, colorValError, setTempSelectedColor, setColorValError, tempSelectedColor, sizeValError, setTempSelectedSize, setSizeValError, tempSelectedSize, setTempSelectedQty, Minus, handleInlineOrderSubmit, inlineOrderPhone, setInlineOrderPhone, setInlinePhoneFocused, inlinePhoneFocused, savedProfiles, selectSavedProfile, inlineOrderName, setInlineOrderName, isInlineDistrictOpen, inlineDistrictSearch, inlineOrderDistrict, setInlineDistrictSearch, setIsInlineDistrictOpen, InlineDistrictModal, isInlineThanaOpen, inlineThanaSearch, inlineOrderThana, setInlineThanaSearch, setIsInlineThanaOpen, districtThanaMap, setInlineOrderThana, inlineOrderAddress, setInlineOrderAddress, inlineOrderNote, setInlineOrderNote, availableRewardPoints, isApplyingRewardPoints, setIsApplyingRewardPoints, inlineOrderSuccess, validateSelections, addToCartInternal, siteConfig, isInlineOrderProcessing, getDeliveryCharge, inlineOrderArea, setWholesaleSizeQty, sumValues, wholesaleSizeQty, isInlineDistrictOpenWholesale, inlineDistrictSearchWholesale, ALL_DISTRICTS, setInlineOrderDistrict, setInlineOrderArea, isInlineThanaOpenWholesale, inlineThanaSearchWholesale, cleanLatex, activeReviews, isReviewsLoading, setReviewForm, reviewForm, user, handleReviewImageUpload, submitReview, isSubmittingReview, relatedProducts, t, ProductCard, openProductDetails, handleBuyNow, isProductDetailsOpen }} />
+            <ProductDetails {...{ products, selectedProduct, setIsProductDetailsOpen, handleLikeProduct, likedProducts, ZoomableImage, modalDisplayImage, setModalDisplayImage, setUserInteractedWithGallery, getProductPrice, tempSelectedQty, colorValError, setTempSelectedColor, setColorValError, tempSelectedColor, sizeValError, setTempSelectedSize, setSizeValError, tempSelectedSize, setTempSelectedQty, Minus, handleInlineOrderSubmit, inlineOrderPhone, setInlineOrderPhone, setInlinePhoneFocused, inlinePhoneFocused, savedProfiles, selectSavedProfile, inlineOrderName, setInlineOrderName, isInlineDistrictOpen, inlineDistrictSearch, inlineOrderDistrict, setInlineDistrictSearch, setIsInlineDistrictOpen, InlineDistrictModal, isInlineThanaOpen, inlineThanaSearch, inlineOrderThana, setInlineThanaSearch, setIsInlineThanaOpen, districtThanaMap, setInlineOrderThana, inlineOrderAddress, setInlineOrderAddress, inlineOrderNote, setInlineOrderNote, availableRewardPoints, isApplyingRewardPoints, setIsApplyingRewardPoints, inlineOrderSuccess, validateSelections, addToCartInternal, siteConfig, isInlineOrderProcessing, getDeliveryCharge, inlineOrderArea, setWholesaleSizeQty, sumValues, wholesaleSizeQty, isInlineDistrictOpenWholesale, inlineDistrictSearchWholesale, ALL_DISTRICTS, setInlineOrderDistrict, setInlineOrderArea, isInlineThanaOpenWholesale, inlineThanaSearchWholesale, cleanLatex, activeReviews, isReviewsLoading, setReviewForm, reviewForm, user, handleReviewImageUpload, submitReview, isSubmittingReview, relatedProducts, t, ProductCard, openProductDetails, handleBuyNow, isProductDetailsOpen, onSupportClick: () => setIsChatOpen(true), inlineCoupon: { coupons: couponPool, applied: appliedProductCoupon, code: couponCode, setCode: setCouponCode, error: couponError, apply: (items: any[]) => handleApplyCoupon(items), remove: () => setAppliedProductCoupon(null) } }} />
           ) : (
             <>
               <h1 className="sr-only">
@@ -8853,6 +9068,7 @@ ${productNames}
             loadingCourierReports={loadingCourierReports}
             checkCourierReport={checkCourierReport}
             products={products}
+            coupons={adminCoupons}
           />
         )}
       </AnimatePresence>
@@ -8861,7 +9077,7 @@ ${productNames}
         {isCourierHistoryModalOpen && <CourierHistoryModal {...{ isCourierHistoryModalOpen, setIsCourierHistoryModalOpen, courierModalPhone, setCourierModalPhone, checkCourierReport, loadingCourierReports, courierReports, AlertTriangle }} />}
       </AnimatePresence>
       {/* Floating Admin/Support Button */}
-      <div className="fixed bottom-6 right-6 z-[100] flex flex-col items-end gap-3">
+      <div className="fixed right-4 md:right-6 bottom-[calc(84px+env(safe-area-inset-bottom,0px))] md:bottom-6 z-[100] flex flex-col items-end gap-3">
         {isAdmin && (
           <>
             {/* Support & Orders / Messenger Button */}
@@ -8871,10 +9087,10 @@ ${productNames}
                 setAdminTab(isMasterAdmin ? "analytics" : "orders");
                 setIsAdminOpen(true);
               }}
-              className="w-14 h-14 bg-secondary hover:bg-navy text-white rounded-full shadow-2xl hover:scale-110 active:scale-95 transition-all flex items-center justify-center relative group overflow-hidden border-2 border-white/20 cursor-pointer"
+              className="w-12 h-12 md:w-14 md:h-14 bg-secondary hover:bg-navy text-white rounded-full shadow-lg hover:scale-105 active:scale-95 transition-all flex items-center justify-center relative group border-2 border-white/20 cursor-pointer"
               title="Support & Orders"
             >
-              <Headset size={28} strokeWidth={2.5} />
+              <Headset size={24} strokeWidth={2.5} />
               {(supportChats.filter(c => c.unreadByAdmin).length > 0 || orderHistory.filter(o => o.status === "pending").length > 0) && (
                 <span className="absolute top-0 right-0 w-5 h-5 bg-red-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center border-2 border-white animate-bounce">
                   {(supportChats.filter(c => c.unreadByAdmin).length + orderHistory.filter(o => o.status === "pending").length)}
@@ -8939,21 +9155,15 @@ ${productNames}
         setIsAppDownloadModalOpen={setIsAppDownloadModalOpen}
         setActivePolicy={setActivePolicy}
       />
-      {/* Floating Chat Support Action Button */}
+      {/* Customer support button (computer). On phones Support lives in the bottom bar and the product page bar. */}
       {!isAdmin && (
         <button
           onClick={() => setIsChatOpen(true)}
-          className="fixed bottom-20 md:bottom-6 right-4 md:right-6 w-14 h-14 md:w-16 md:h-16 bg-primary text-white rounded-2xl shadow-2xl shadow-primary/30 flex items-center justify-center hover:scale-110 active:scale-95 transition-all z-[60] group overflow-hidden touch-manipulation"
+          className="hidden md:flex fixed bottom-6 right-6 w-14 h-14 bg-primary hover:bg-primary-dark text-white rounded-full shadow-lg shadow-primary/25 items-center justify-center transition-colors z-[60]"
           title={t("কাস্টমার সাপোর্ট", "Customer Support")}
+          aria-label={t("কাস্টমার সাপোর্ট", "Customer Support")}
         >
-          <motion.div
-            initial={false}
-            animate={{ y: [0, -4, 0] }}
-            transition={{ duration: 2, repeat: Infinity }}
-          >
-            <Headset size={28} className="md:w-8 md:h-8" />
-          </motion.div>
-          <div className="absolute inset-0 bg-white/20 translate-y-full group-hover:translate-y-0 transition-transform duration-300" />
+          <Headset size={26} />
         </button>
       )}
 
@@ -9015,7 +9225,7 @@ ${productNames}
       </AnimatePresence>
       {/* AI Chat Support Modal */}
       <AnimatePresence>
-        {isChatOpen && <ChatModal {...{ setIsChatOpen, chatMessages, user, sessionId, handleToggleReaction, setChatReplyingTo, chatEndRef, chatReplyingTo, handleSendMessage, handleImageUpload, chatMessage, setChatMessage, handleVoiceToggle, isRecording, isChatOpen }} />}
+        {isChatOpen && <ChatModal {...{ setIsChatOpen, chatMessages, user, sessionId, handleToggleReaction, setChatReplyingTo, chatEndRef, chatReplyingTo, handleSendMessage, handleImageUpload, chatMessage, setChatMessage, handleVoiceToggle, isRecording, isChatOpen, chatIdentity, saveChatIdentity }} />}
       </AnimatePresence>
       {/* Custom Auth Modal */}
       <AnimatePresence>

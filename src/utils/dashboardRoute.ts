@@ -5,7 +5,7 @@
  */
 export const DASHBOARD_TABS = [
   'analytics', 'orders', 'incomplete_orders', 'support', 'pos', 'deleted_orders', 'products',
-  'categories', 'refunds', 'reports', 'low_stock', 'users', 'campaigns', 'bulk_sms', 'reviews',
+  'categories', 'refunds', 'reports', 'low_stock', 'users', 'campaigns', 'bulk_sms', 'coupons', 'reviews',
   'settings', 'profit_analysis',
 ] as const;
 

@@ -207,8 +207,16 @@ export interface TabItem { id: string; label: React.ReactNode; count?: number }
 export function Tabs({
   items, value, onChange, className,
 }: { items: TabItem[]; value: string; onChange: (id: string) => void; className?: string }) {
+  // Same look as the category bar: one white strip, cells split by thin lines,
+  // the open tab in red with a red line under it. Edge to edge on phones.
   return (
-    <div role="tablist" className={cx('flex gap-2 overflow-x-auto no-scrollbar -mx-4 px-4 md:mx-0 md:px-0', className)}>
+    <div
+      role="tablist"
+      className={cx(
+        'flex overflow-x-auto no-scrollbar bg-white divide-x divide-gray-200/80 border-y border-gray-200/80 -mx-4 md:mx-0 md:border md:rounded-xl',
+        className,
+      )}
+    >
       {items.map((item) => {
         const active = item.id === value;
         return (
@@ -219,13 +227,15 @@ export function Tabs({
             aria-selected={active}
             onClick={() => onChange(item.id)}
             className={cx(
-              'shrink-0 whitespace-nowrap h-10 px-4 rounded-full text-[14px] font-semibold transition-colors touch-manipulation',
-              active ? 'bg-secondary text-white border border-secondary' : 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50',
+              'flex-1 shrink-0 basis-auto whitespace-nowrap h-11 px-3.5 md:px-6 flex items-center justify-center gap-1.5 text-[13px] md:text-sm font-bold transition-colors touch-manipulation cursor-pointer',
+              active
+                ? 'text-primary bg-white shadow-[inset_0_-2px_0_var(--color-primary)]'
+                : 'text-gray-700 hover:bg-gray-50 hover:text-primary',
             )}
           >
             {item.label}
             {typeof item.count === 'number' && item.count > 0 && (
-              <span className={cx('ml-1.5 text-[12px] font-bold', active ? 'text-white/70' : 'text-gray-500')}>{item.count}</span>
+              <span className={cx('text-[11px] font-bold', active ? 'text-primary/70' : 'text-gray-400')}>{item.count}</span>
             )}
           </button>
         );

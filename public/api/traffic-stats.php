@@ -29,16 +29,21 @@ if (!marketingVerifyIsAdmin(true)) {
 
 $nowMs = round(microtime(true) * 1000);
 
-// 1. Recent visits buffer (last 48h, newest first)
-$bufferFile = __DIR__ . '/traffic_visits_buffer.json';
-$visits = [];
-if (file_exists($bufferFile)) {
-    $raw = @file_get_contents($bufferFile);
-    if ($raw) {
-        $dec = json_decode($raw, true);
-        if (is_array($dec)) $visits = $dec;
-    }
+/** Read a JSON file while the tracker is not halfway through writing it. */
+function trafficReadJson($file) {
+    if (!file_exists($file)) return [];
+    $fp = @fopen($file, 'r');
+    if (!$fp) return [];
+    flock($fp, LOCK_SH);
+    $raw = stream_get_contents($fp);
+    flock($fp, LOCK_UN);
+    fclose($fp);
+    $dec = $raw ? json_decode($raw, true) : null;
+    return is_array($dec) ? $dec : [];
 }
+
+// 1. Recent visits buffer (last 48h, newest first)
+$visits = trafficReadJson(__DIR__ . '/traffic_visits_buffer.json');
 
 function visitorKey($v) {
     if (!empty($v['visitorId'])) return 'v:' . $v['visitorId'];
@@ -74,19 +79,31 @@ foreach ($visits as $v) {
         $sources24h[isset($sources24h[$src]) ? $src : 'other']++;
     }
 }
+// People who still have the site open send a ping every minute; their last ping is kept here.
+// This keeps someone reading a product page for 10 minutes in "on the site now".
+$presence = trafficReadJson(__DIR__ . '/traffic_presence.json');
+$presenceSince = $nowMs;
+foreach ($presence as $id => $p) {
+    if (!is_array($p)) continue;
+    $ts = (int)($p['t'] ?? 0);
+    if ($ts <= 0) continue;
+    $first = (int)($p['f'] ?? $ts);
+    if ($first < $presenceSince) $presenceSince = $first;
+    $key = 'v:' . $id;
+    if ($ts >= $cut5m) $active[$key] = true;
+    if ($ts >= $cut60m) $people60m[$key] = true;
+    if ($ts >= $cut24h && !isset($people24h[$key])) {
+        $people24h[$key] = true;
+        $src = $p['s'] ?? 'direct';
+        $sources24h[isset($sources24h[$src]) ? $src : 'other']++;
+    }
+}
+
 // If the buffer was full, the 24h figure only covers part of the day
 $bufferCovers24h = count($visits) < 5000 || $oldestTs <= $cut24h;
 
 // 2. Daily aggregates
-$dailyFile = __DIR__ . '/traffic_daily_cache.json';
-$dailyData = [];
-if (file_exists($dailyFile)) {
-    $rawDaily = @file_get_contents($dailyFile);
-    if ($rawDaily) {
-        $dec = json_decode($rawDaily, true);
-        if (is_array($dec)) $dailyData = $dec;
-    }
-}
+$dailyData = trafficReadJson(__DIR__ . '/traffic_daily_cache.json');
 krsort($dailyData);
 $dailyList = array_values($dailyData);
 

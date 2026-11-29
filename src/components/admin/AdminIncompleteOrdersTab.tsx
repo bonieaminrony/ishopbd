@@ -1,12 +1,15 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { CheckCircle2, Copy, MessageSquare, Package, Phone, Send, ShoppingCart, Trash2, X } from 'lucide-react';
+import { Archive, CheckCircle2, Copy, MessageSquare, Package, Phone, Search, Send, ShoppingCart, Trash2, X } from 'lucide-react';
+import OrderSourceBadge from './OrderSourceBadge';
 import toast from 'react-hot-toast';
-import { doc, deleteDoc } from 'firebase/firestore';
+import { collection, doc, deleteDoc, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { formatEnglishDateTime, getProductPath } from '../../utils/helpers';
 import { normalizeBdPhone } from '../../utils/courierDisplay';
 import IncompleteOrderModal, { CompleteIncompleteOrderPayload } from './IncompleteOrderModal';
+import { ARCHIVE_REASON_LABEL, archiveIncomplete, cameBackAfterArchive, isIncompleteArchived, toMs } from '../../utils/incompleteArchive';
+import { ArchiveDialog, CustomerHistoryDialog, NoteDialog, NotePreview, RecordActions } from './IncompleteOrderTools';
 
 export function buildCartReminderMessage(order: any, products: any[] = []): string {
   const firstItem = order?.items?.[0];
@@ -123,7 +126,38 @@ export default function AdminIncompleteOrdersTab({
   onCompleteIncompleteOrder,
 }: AdminIncompleteOrdersTabProps) {
   const [verifyingOrder, setVerifyingOrder] = useState<any | null>(null);
-  const [isCleaning, setIsCleaning] = useState(false);
+  const [view, setView] = useState<'active' | 'archive'>('active');
+  const [noteFor, setNoteFor] = useState<any | null>(null);
+  const [archiveFor, setArchiveFor] = useState<any | null>(null);
+  const [historyFor, setHistoryFor] = useState<any | null>(null);
+  const [archivedList, setArchivedList] = useState<any[] | null>(null);
+  const [archiveSearch, setArchiveSearch] = useState('');
+
+  // The archive is loaded only when it is opened
+  React.useEffect(() => {
+    if (view !== 'archive') return;
+    const q = query(collection(db, 'incomplete_orders'), where('archived', '==', true), limit(500));
+    return onSnapshot(
+      q,
+      (snap) => setArchivedList(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }))),
+      () => setArchivedList([]),
+    );
+  }, [view]);
+
+  const archivedShown = React.useMemo(() => {
+    const term = archiveSearch.trim().toLowerCase();
+    const termDigits = term.replace(/\D/g, '');
+    return (archivedList || [])
+      .filter(isIncompleteArchived)
+      .filter((o) => {
+        if (!term) return true;
+        if (termDigits.length >= 4 && normalizeBdPhone(String(o.phone || '')).includes(termDigits)) return true;
+        return [o.name, o.address, o.adminNote, ...(o.items || []).map((i: any) => i.name)]
+          .filter(Boolean)
+          .some((v: any) => String(v).toLowerCase().includes(term));
+      })
+      .sort((a, b) => toMs(b.archivedAt) - toMs(a.archivedAt));
+  }, [archivedList, archiveSearch]);
 
   // Automatically filter out phoneless records and records where customer already ordered this product
   const activeIncompleteOrders = incompleteOrders.filter(inc => {
@@ -136,12 +170,14 @@ export default function AdminIncompleteOrdersTab({
       cleanDigits.length >= 6
     );
     if (!hasRealPhone) return false;
+    if (isIncompleteArchived(inc)) return false;
 
     const status = getIncompleteCustomerOrderStatus(inc, orderHistory);
     return !status?.isSameProduct;
   });
 
-  // Automatically delete any phoneless junk and already-ordered records in background
+  // Phoneless junk is removed; records of customers who already ordered go to the archive
+  const archivingRef = React.useRef<Set<string>>(new Set());
   React.useEffect(() => {
     const junkOrAlreadyOrdered = incompleteOrders.filter(inc => {
       const rawPhone = (inc.phone || inc.customerPhone || '').trim();
@@ -158,11 +194,18 @@ export default function AdminIncompleteOrdersTab({
       return Boolean(status && status.isSameProduct);
     });
 
-    if (junkOrAlreadyOrdered.length > 0) {
-      junkOrAlreadyOrdered.forEach((inc) => {
+    junkOrAlreadyOrdered.forEach((inc) => {
+      const rawPhone = (inc.phone || inc.customerPhone || '').trim();
+      if (normalizeBdPhone(rawPhone).length < 6 || rawPhone.includes('কার্টে') || rawPhone.includes('Cart')) {
+        // No phone number: nothing about the customer to keep
         deleteDoc(doc(db, 'incomplete_orders', inc.id)).catch(() => {});
-      });
-    }
+      } else if (!isIncompleteArchived(inc) && !archivingRef.current.has(inc.id)) {
+        // Already ordered: keep the record in the archive for the customer's history
+        archivingRef.current.add(inc.id);
+        const st = getIncompleteCustomerOrderStatus(inc, orderHistory);
+        archiveIncomplete(inc.id, 'ordered', { convertedOrderId: st?.matchedOrder?.id }).catch(() => archivingRef.current.delete(inc.id));
+      }
+    });
   }, [incompleteOrders, orderHistory]);
 
   return (
@@ -176,15 +219,129 @@ export default function AdminIncompleteOrdersTab({
             Customers who added items to cart or entered contact details but abandoned checkout.
           </p>
         </div>
-        <div className="bg-white px-4 py-2 rounded-xl shadow-xs border border-gray-200 flex items-center gap-2 self-start sm:self-auto">
-          <span className="text-xs text-gray-500 font-bold">Total Incomplete:</span>
-          <span className="text-lg font-black text-gray-900 price-num">{activeIncompleteOrders.length}</span>
+        <div className="flex bg-gray-50 border border-gray-200 rounded-xl p-1 w-full sm:w-auto" role="tablist" aria-label="Incomplete orders view">
+          {([
+            ['active', `চলমান (${activeIncompleteOrders.length})`],
+            ['archive', `আর্কাইভ${archivedList ? ` (${archivedList.filter(isIncompleteArchived).length})` : ''}`],
+          ] as const).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={view === id}
+              onClick={() => setView(id)}
+              className={`flex-1 sm:flex-none justify-center h-9 sm:h-8 px-3 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+                view === id ? 'bg-gray-900 text-white' : 'text-gray-500 hover:text-gray-900'
+              }`}
+            >
+              {id === 'archive' && <Archive size={13} />}
+              {label}
+            </button>
+          ))}
         </div>
       </div>
 
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-200/80 overflow-hidden">
+      {view === 'archive' && (
+        <div className="space-y-3">
+          <div className="relative">
+            <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+            <input
+              type="search"
+              value={archiveSearch}
+              onChange={(e) => setArchiveSearch(e.target.value)}
+              placeholder="ফোন নম্বর, নাম বা প্রোডাক্ট দিয়ে খুঁজুন"
+              aria-label="আর্কাইভে খুঁজুন"
+              className="w-full h-10 pl-9 pr-3 rounded-xl bg-white border border-gray-200 text-sm outline-none focus:ring-2 focus:ring-gray-300"
+            />
+          </div>
+          {archivedList === null ? (
+            <p className="text-sm text-gray-400 p-6 text-center">লোড হচ্ছে…</p>
+          ) : archivedShown.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-gray-200 p-10 text-center">
+              <Archive className="mx-auto text-gray-300" size={28} />
+              <p className="text-sm font-bold text-gray-600 mt-2">{archiveSearch ? 'কিছু পাওয়া যায়নি' : 'আর্কাইভ খালি'}</p>
+              <p className="text-xs text-gray-400 mt-1">চলমান তালিকা থেকে "আর্কাইভ" চাপলে রেকর্ড এখানে জমা থাকবে।</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+              {archivedShown.map((order: any) => {
+                const total =
+                  order.totalAmount ||
+                  order.items?.reduce((sum: number, it: any) => sum + (it.price || 0) * (it.quantity || 1), 0) ||
+                  0;
+                const name =
+                  order.name && order.name !== 'অজ্ঞাত কাস্টমার' && order.name !== 'অজ্ঞাত ক্রেতা' ? order.name : 'Customer';
+                const archivedMs = toMs(order.archivedAt);
+                return (
+                  <div key={order.id} className="tone-neutral tone-card rounded-xl p-3 flex flex-col gap-2">
+                    <div className="flex gap-3 items-start">
+                      <div className="w-12 h-12 rounded-lg overflow-hidden bg-gray-100 shrink-0">
+                        <img loading="lazy" src={order.items?.[0]?.image || '/logo.png'} className="w-full h-full object-cover" alt="" />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-[13px] font-semibold text-gray-800 leading-snug line-clamp-2">
+                          {order.items?.map((i: any) => `${i.name || 'Item'} x${i.quantity || 1}`).join(', ') || 'Incomplete Cart'}
+                        </p>
+                        <p className="text-[11px] text-gray-400 mt-0.5">
+                          আর্কাইভ: {archivedMs ? new Date(archivedMs).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—'}
+                        </p>
+                      </div>
+                      <div className="text-[15px] font-extrabold text-gray-900 price-num shrink-0">৳{Number(total).toLocaleString()}</div>
+                    </div>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-[13px] font-bold text-gray-900 truncate">{name}</span>
+                          <OrderSourceBadge order={order} />
+                        </div>
+                        <div className="text-[12px] text-gray-500 price-num select-all">{order.phone}</div>
+                      </div>
+                      <span className="tone-neutral tone-chip px-2 py-0.5 text-[11px] font-bold shrink-0">
+                        {ARCHIVE_REASON_LABEL[order.archiveReason] || 'আর্কাইভ'}
+                      </span>
+                    </div>
+                    <NotePreview order={order} onEdit={() => setNoteFor(order)} />
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <RecordActions order={order} archived onNote={() => setNoteFor(order)} onHistory={() => setHistoryFor(order)} />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!window.confirm(`${name} (${order.phone})-এর এই রেকর্ডটা একেবারে মুছে ফেলবেন? পরে আর ফেরত আনা যাবে না।`)) return;
+                          try {
+                            await deleteDoc(doc(db, 'incomplete_orders', order.id));
+                            toast.success('রেকর্ড মুছে ফেলা হয়েছে');
+                          } catch (err: any) {
+                            toast.error('মোছা যায়নি: ' + (err?.message || ''));
+                          }
+                        }}
+                        className="h-8 px-2.5 rounded-lg bg-gray-100 text-red-500 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+                        title="একেবারে মুছে ফেলুন"
+                      >
+                        <Trash2 size={13} /> মুছুন
+                      </button>
+                      <span className="flex-1" />
+                      {onCompleteIncompleteOrder && order.archiveReason !== 'ordered' && (
+                        <button
+                          type="button"
+                          onClick={() => setVerifyingOrder(order)}
+                          className="h-8 px-3 rounded-lg bg-primary text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <CheckCircle2 size={14} /> অর্ডার করুন
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {view === 'active' && (
+      <div>
         {activeIncompleteOrders.length === 0 ? (
-          <div className="p-16 text-center text-gray-400">
+          <div className="p-10 lg:p-16 text-center text-gray-400 bg-white rounded-2xl border border-gray-200 lg:border-0">
             <div className="w-16 h-16 rounded-full bg-gray-50 flex items-center justify-center mx-auto mb-3">
               <ShoppingCart className="text-gray-300" size={32} />
             </div>
@@ -196,7 +353,7 @@ export default function AdminIncompleteOrdersTab({
         ) : (
           <>
             {/* Mobile View for Incomplete Orders */}
-            <div className="lg:hidden space-y-2.5 p-2.5">
+            <div className="lg:hidden space-y-2.5">
               {activeIncompleteOrders.map((order: any) => {
                 const rawPhone = (order.phone || order.customerPhone || '').trim();
                 const hasRealPhone =
@@ -231,7 +388,7 @@ export default function AdminIncompleteOrdersTab({
                 const savedDate = savedAt?.seconds ? new Date(savedAt.seconds * 1000) : savedAt ? new Date(savedAt) : null;
 
                 return (
-                  <div key={order.id} className="tone-neutral tone-card rounded-xl p-3 flex flex-col gap-2.5">
+                  <div key={order.id} className="tone-neutral tone-card rounded-xl p-3 flex flex-col gap-2">
                     {/* Row 1: photo + cart + amount */}
                     <div className="flex gap-3 items-start">
                       <div className="w-14 h-14 rounded-lg overflow-hidden bg-gray-100 shrink-0">
@@ -254,8 +411,14 @@ export default function AdminIncompleteOrdersTab({
                     {/* Row 2: customer + verify button */}
                     <div className="flex items-center gap-2 min-w-0">
                       <div className="flex-1 min-w-0">
-                        <div className="text-[13px] font-bold text-gray-900 truncate" title={customerName}>{customerName}</div>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-[13px] font-bold text-gray-900 truncate" title={customerName}>{customerName}</span>
+                          <OrderSourceBadge order={order} />
+                        </div>
                         <div className="text-[12px] text-gray-500 price-num select-all">{hasRealPhone ? rawPhone : 'No phone provided'}</div>
+                        <div className="text-[11px] text-gray-400 font-bold">
+                          অর্ডার {stats.total || 0} · ডেলিভারি {stats.delivered || 0}
+                        </div>
                       </div>
                       {onCompleteIncompleteOrder && (
                         <button
@@ -274,6 +437,13 @@ export default function AdminIncompleteOrdersTab({
                       {fullAddress || 'No address entered'}
                     </div>
 
+                    {cameBackAfterArchive(order) && (
+                      <div className="tone-processing tone-chip px-2.5 py-1 text-[11px] font-bold">
+                        আর্কাইভ করার পর কাস্টমার আবার এসেছেন ({ARCHIVE_REASON_LABEL[order.archiveReason] || 'আর্কাইভ'})
+                      </div>
+                    )}
+                    <NotePreview order={order} onEdit={() => setNoteFor(order)} />
+
                     {/* Already ordered? */}
                     {statusInfo && (
                       <div
@@ -286,39 +456,35 @@ export default function AdminIncompleteOrdersTab({
                         </span>
                         <button
                           type="button"
-                          onClick={async () => {
-                            if (window.confirm('এই ইনকমপ্লিট রেকর্ডটি ডিলিট করতে চান?')) {
-                              await deleteDoc(doc(db, 'incomplete_orders', order.id));
-                              toast.success('ইনকমপ্লিট রেকর্ড মুছে ফেলা হয়েছে।');
-                            }
-                          }}
-                          className="shrink-0 text-red-400 font-bold px-2 py-0.5 rounded-md bg-gray-100 cursor-pointer"
+                          onClick={() => setArchiveFor(order)}
+                          className="shrink-0 text-gray-700 font-bold px-2 py-0.5 rounded-md bg-gray-100 cursor-pointer"
                         >
-                          মুছুন
+                          আর্কাইভ
                         </button>
                       </div>
                     )}
 
-                    {/* Row 4: customer history + contact */}
+                    {/* Row 4: note, history, archive + contact, all on one line */}
                     <div className="flex items-center gap-1.5">
-                      <span className="h-8 px-2.5 rounded-lg bg-gray-100 text-gray-700 text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap">
-                        <span>Total {stats.total || 0}</span>
-                        <span className="opacity-40">|</span>
-                        <span>SCS {stats.delivered || 0}</span>
-                      </span>
+                      <RecordActions
+                        order={order}
+                        onNote={() => setNoteFor(order)}
+                        onHistory={() => setHistoryFor(order)}
+                        onArchive={() => setArchiveFor(order)}
+                      />
                       <span className="flex-1" />
                       {hasRealPhone && (
                         <a
                           href={`https://wa.me/${waPhone}?text=${encodeURIComponent(buildCartReminderMessage(order, products))}`}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="h-8 px-2.5 flex items-center gap-1.5 bg-gray-100 text-gray-700 rounded-lg text-[11px] font-bold hover:text-gray-900 transition-colors"
-                          title="Send a WhatsApp reminder"
+                          className="w-8 h-8 flex items-center justify-center bg-gray-100 text-gray-700 rounded-lg hover:text-gray-900 transition-colors shrink-0"
+                          title="WhatsApp-এ রিমাইন্ডার পাঠান"
+                          aria-label="WhatsApp রিমাইন্ডার"
                         >
                           <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
                                   <path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413Z" />
                                 </svg>
-                          Reminder
                         </a>
                       )}
                       {hasRealPhone && (
@@ -338,7 +504,7 @@ export default function AdminIncompleteOrdersTab({
             </div>
 
             {/* Desktop View Table for Incomplete Orders */}
-            <div className="hidden lg:block overflow-x-auto">
+            <div className="hidden lg:block overflow-x-auto bg-white rounded-2xl shadow-sm border border-gray-200/80">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-gray-50/80 border-b border-gray-200 text-gray-500 font-bold uppercase tracking-wider">
@@ -370,13 +536,16 @@ export default function AdminIncompleteOrdersTab({
                       <tr key={order.id} className="hover:bg-red-50/20 transition-colors">
                         <td className="p-4">
                           <div className="flex flex-col gap-0.5">
+                            <div className="flex items-center gap-1.5">
                             <span className="font-bold text-gray-900 text-sm">
-                              {order.name && order.name !== 'অজ্ঞাত কাস্টমার' && order.name !== 'অজ্ঞাত ক্রেতা'
-                                ? order.name
-                                : hasRealPhone
-                                ? 'Customer (Unnamed)'
-                                : 'Guest Shopper'}
-                            </span>
+                                {order.name && order.name !== 'অজ্ঞাত কাস্টমার' && order.name !== 'অজ্ঞাত ক্রেতা'
+                                  ? order.name
+                                  : hasRealPhone
+                                  ? 'Customer (Unnamed)'
+                                  : 'Guest Shopper'}
+                              </span>
+                              <OrderSourceBadge order={order} />
+                            </div>
                             {hasRealPhone ? (
                               <div className="flex items-center gap-1.5 mt-0.5">
                                 <span className="text-emerald-700 font-mono font-black text-sm bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200/60 select-all">
@@ -420,6 +589,20 @@ export default function AdminIncompleteOrdersTab({
                                 </div>
                               );
                             })()}
+                            {cameBackAfterArchive(order) && (
+                              <span className="tone-processing tone-chip px-2 py-0.5 text-[11px] font-bold mt-1.5 w-fit">
+                                আর্কাইভের পর আবার এসেছেন
+                              </span>
+                            )}
+                            <div className="mt-2 max-w-xs space-y-1.5">
+                              <NotePreview order={order} onEdit={() => setNoteFor(order)} />
+                              <RecordActions
+                                order={order}
+                                onNote={() => setNoteFor(order)}
+                                onHistory={() => setHistoryFor(order)}
+                                onArchive={() => setArchiveFor(order)}
+                              />
+                            </div>
                           </div>
                         </td>
                         <td className="p-4 max-w-xs">
@@ -582,23 +765,6 @@ export default function AdminIncompleteOrdersTab({
                             ) : (
                               <span className="text-[11px] text-gray-400 italic">No phone</span>
                             )}
-
-                            <button
-                              onClick={async () => {
-                                if (window.confirm('Are you sure you want to delete this incomplete record?')) {
-                                  try {
-                                    await deleteDoc(doc(db, 'incomplete_orders', order.id));
-                                    toast.success('Incomplete order deleted.');
-                                  } catch (err: any) {
-                                    toast.error('Failed to delete: ' + err.message);
-                                  }
-                                }
-                              }}
-                              className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors ml-1"
-                              title="Delete Record"
-                            >
-                              <Trash2 size={14} />
-                            </button>
                           </div>
                         </td>
                       </tr>
@@ -610,6 +776,21 @@ export default function AdminIncompleteOrdersTab({
           </>
         )}
       </div>
+      )}
+
+      {noteFor && <NoteDialog order={noteFor} onClose={() => setNoteFor(null)} />}
+      {archiveFor && <ArchiveDialog order={archiveFor} onClose={() => setArchiveFor(null)} />}
+      {historyFor && (
+        <CustomerHistoryDialog
+          order={historyFor}
+          orderHistory={orderHistory}
+          onClose={() => setHistoryFor(null)}
+          onOpenRecord={(rec) => {
+            setHistoryFor(null);
+            setNoteFor(rec);
+          }}
+        />
+      )}
 
       {verifyingOrder && onCompleteIncompleteOrder && (
         <IncompleteOrderModal

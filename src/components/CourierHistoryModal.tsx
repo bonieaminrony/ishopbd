@@ -76,6 +76,17 @@ export default function CourierHistoryModal(props: CourierHistoryModalProps) {
                       {isPhoneLoadingInRecord(loadingCourierReports, courierModalPhone) ? "চেক হচ্ছে..." : "যাচাই করুন"}
                     </button>
                   </div>
+                  {(() => {
+                    const saved: CourierFraudReport | null = getCourierReportForPhone(courierReports, courierModalPhone) || null;
+                    const when = saved?.checked_at ? new Date(saved.checked_at) : null;
+                    return (
+                      <p className="px-4 pb-3 -mt-1 text-[12px] text-gray-500">
+                        {when && !Number.isNaN(when.getTime())
+                          ? `শেষ চেক: ${when.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })} · নতুন করে দেখতে "যাচাই করুন" চাপুন`
+                          : 'এখনো চেক করা হয়নি। "যাচাই করুন" চাপলে Steadfast থেকে একবার দেখে ফলাফল সেভ থাকবে।'}
+                      </p>
+                    );
+                  })()}
                 </div>
                 {/* Section 2: Courier History Table */}
                 <div className="bg-white border border-purple-100/70 rounded-2xl shadow-sm overflow-hidden">

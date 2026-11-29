@@ -1,4 +1,5 @@
 import React from 'react';
+import { couponLabel } from '../utils/coupons';
 import { motion } from 'motion/react';
 import { ArrowRight, Award, ChevronDown, ShoppingBag, X, Zap, Trash2, ArrowLeft, Phone, User, MapPin, Map, FileText, CheckCircle2, ShieldCheck, Truck, Ticket, Gift, Receipt } from 'lucide-react';
 
@@ -53,6 +54,10 @@ export interface CheckoutModalProps {
   couponError?: string;
   handleApplyCoupon?: any;
   appliedCoupon?: string | null;
+  productCoupon?: any | null;
+  productCouponApplies?: boolean;
+  productCouponCut?: number;
+  onRemoveProductCoupon?: () => void;
   setAppliedCoupon?: any;
   siteConfig?: any;
   deliveryArea?: any;
@@ -112,6 +117,10 @@ export default function CheckoutModal(props: CheckoutModalProps) {
     couponError,
     handleApplyCoupon,
     appliedCoupon,
+    productCoupon = null,
+    productCouponApplies = false,
+    productCouponCut = 0,
+    onRemoveProductCoupon,
     setAppliedCoupon,
     siteConfig,
     deliveryArea,
@@ -121,6 +130,9 @@ export default function CheckoutModal(props: CheckoutModalProps) {
 
   if (!isCheckoutOpen) return null;
 
+  // Reward points: 1 point = ৳1 off, never more than the products cost after the coupon (same rule as the order)
+  const rewardSubtotal = (checkoutItems || []).reduce((acc: number, curr: any) => acc + (getProductPrice(curr.product, curr.quantity) || 0) * curr.quantity, 0);
+  const rewardCut = isApplyingRewardPoints ? Math.max(0, Math.min(Number(availableRewardPoints) || 0, rewardSubtotal - productCouponCut)) : 0;
   const safeGetDeliveryCharge = (items: any[], area: string, coupon: any) => {
     if (typeof getDeliveryCharge === 'function') {
       return getDeliveryCharge(items, area, coupon);
@@ -868,14 +880,25 @@ export default function CheckoutModal(props: CheckoutModalProps) {
                       {appliedCoupon ? (
                          "৳0 (Free)"
                       ) : (
-                         `৳${safeGetDeliveryCharge(checkoutItems, deliveryArea, appliedCoupon)}`
+                         (safeGetDeliveryCharge(checkoutItems, deliveryArea, appliedCoupon) === 0 ? "৳0 (Free)" : `৳${safeGetDeliveryCharge(checkoutItems, deliveryArea, appliedCoupon)}`)
                       )}
                     </span>
                   </div>
                   {isApplyingRewardPoints && (
                     <div className="flex justify-between text-xs md:text-sm font-medium text-primary">
                       <span>Reward Discount</span>
-                      <span>-৳{Math.floor(availableRewardPoints / 10)}</span>
+                      <span>-৳{rewardCut}</span>
+                    </div>
+                  )}
+                  {productCoupon && (
+                    <div className="flex justify-between items-center text-xs md:text-sm font-medium text-green-600">
+                      <span className="flex items-center gap-1.5">
+                        কুপন ({productCoupon.code} · {couponLabel(productCoupon)})
+                        {onRemoveProductCoupon && (
+                          <button type="button" onClick={onRemoveProductCoupon} aria-label="কুপন বাদ দিন" className="w-5 h-5 rounded-full bg-gray-100 text-gray-500 flex items-center justify-center text-[11px] leading-none">×</button>
+                        )}
+                      </span>
+                      <span className="shrink-0">{productCouponCut > 0 ? `-৳${productCouponCut}` : productCouponApplies ? 'প্রযোজ্য ✓' : 'এই পণ্যে প্রযোজ্য নয়'}</span>
                     </div>
                   )}
                   {appliedCoupon && (
@@ -887,7 +910,7 @@ export default function CheckoutModal(props: CheckoutModalProps) {
                   <div className="flex justify-between text-xs md:text-sm font-bold text-secondary pt-2.5 border-t border-gray-100">
                     <span>Total Amount</span>
                     <span className="text-primary text-base font-extrabold">
-                      ৳{checkoutItems.reduce((acc: number, curr: any) => acc + (getProductPrice(curr.product, curr.quantity) || 0) * curr.quantity, 0) + (appliedCoupon ? 0 : safeGetDeliveryCharge(checkoutItems, deliveryArea, appliedCoupon)) - (isApplyingRewardPoints ? Math.floor(availableRewardPoints / 10) : 0)}
+                      ৳{checkoutItems.reduce((acc: number, curr: any) => acc + (getProductPrice(curr.product, curr.quantity) || 0) * curr.quantity, 0) + (appliedCoupon ? 0 : safeGetDeliveryCharge(checkoutItems, deliveryArea, appliedCoupon)) - rewardCut - productCouponCut}
                     </span>
                   </div>
                 </div>
@@ -938,7 +961,7 @@ export default function CheckoutModal(props: CheckoutModalProps) {
           <div className="flex flex-col min-w-0">
             <span className="text-[10px] font-bold text-gray-500 uppercase">সর্বমোট বিল</span>
             <span className="text-lg font-black text-primary leading-tight">
-              ৳{checkoutItems.reduce((acc: number, curr: any) => acc + (getProductPrice(curr.product, curr.quantity) || 0) * curr.quantity, 0) + (appliedCoupon ? 0 : safeGetDeliveryCharge(checkoutItems, deliveryArea, appliedCoupon)) - (isApplyingRewardPoints ? Math.floor(availableRewardPoints / 10) : 0)}
+              ৳{checkoutItems.reduce((acc: number, curr: any) => acc + (getProductPrice(curr.product, curr.quantity) || 0) * curr.quantity, 0) + (appliedCoupon ? 0 : safeGetDeliveryCharge(checkoutItems, deliveryArea, appliedCoupon)) - rewardCut - productCouponCut}
             </span>
           </div>
           <button

@@ -1,3 +1,4 @@
+import { orderPriceProblems } from '../utils/orderPriceCheck';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { History, X, User, AlertCircle, ShoppingBag, Truck, CheckCircle, RefreshCcw, Copy, ExternalLink, MapPin, Loader2, Minus, Plus, Package, Trash2, Check, Search } from 'lucide-react';
@@ -18,6 +19,9 @@ import {
   inferDeliveryArea,
 } from './admin/IncompleteOrderModal';
 import { cleanLegacyDistrict } from '../utils/orderDistrict';
+import { PaymentBadge, paymentSummaryText } from './admin/PaymentControl';
+import type { PaymentUpdate } from '../utils/paymentStatus';
+import { ORDER_STATUSES, ORDER_STATUS_LABEL, orderStatusChip } from './admin/orderTone';
 
 export interface OrderDetailsModalProps {
   selectedOrderForDetails: any;
@@ -30,7 +34,7 @@ export interface OrderDetailsModalProps {
   handleUpdateOrderDetails: () => void;
   orderHistory: any[];
   setOrderHistory: React.Dispatch<React.SetStateAction<any[]>>;
-  handleUpdatePaymentMethod: (orderId: string, method: string) => Promise<void>;
+  handleUpdatePaymentMethod: (orderId: string, change: string | PaymentUpdate) => Promise<void>;
   sendToCourier: (order: any) => void;
   handleUpdateOrderStatus: (orderId: string, status: string) => void;
   getProductPrice: (product: any, quantity?: number) => number;
@@ -40,6 +44,8 @@ export interface OrderDetailsModalProps {
   loadingCourierReports?: Record<string, boolean>;
   checkCourierReport?: (phone: string, forceRefresh?: boolean) => void;
   products?: any[];
+  /** the shop's coupons, to check a website order's discount */
+  coupons?: any[];
 }
 
 export default function OrderDetailsModal({
@@ -63,7 +69,12 @@ export default function OrderDetailsModal({
   loadingCourierReports,
   checkCourierReport,
   products = [],
+  coupons = [],
 }: OrderDetailsModalProps) {
+  const priceProblems = useMemo(
+    () => orderPriceProblems(selectedOrderForDetails, products, coupons),
+    [selectedOrderForDetails, products, coupons],
+  );
   const autoRequestedPhonesRef = useRef<Set<string>>(new Set());
   const [customColorMode, setCustomColorMode] = useState<Record<number, boolean>>({});
   const [customSizeMode, setCustomSizeMode] = useState<Record<number, boolean>>({});
@@ -189,6 +200,7 @@ export default function OrderDetailsModal({
       discount: orderDiscount,
       deliveryCharge: orderDelivery,
       totalWeight: orderWeight,
+      status: selectedOrderForDetails.status || "pending",
     });
     setIsEditingOrder(true);
   };
@@ -353,6 +365,17 @@ export default function OrderDetailsModal({
         </div>
         {/* Modal Body */}
         <div className="flex-1 overflow-y-auto p-3.5 sm:p-5 space-y-3.5 sm:space-y-4 no-scrollbar">
+          {priceProblems.length > 0 && (
+            <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-3.5 sm:p-4">
+              <p className="text-sm font-bold text-red-700">দাম মিলিয়ে দেখুন: এই অর্ডারের হিসাব সাইটের দামের সাথে মেলে না</p>
+              <ul className="mt-1.5 space-y-1 text-xs text-red-700 list-disc pl-4">
+                {priceProblems.map((p) => (
+                  <li key={p}>{p}</li>
+                ))}
+              </ul>
+              <p className="mt-1.5 text-[11px] text-gray-500">কনফার্ম করার আগে কাস্টমারের সাথে দাম নিশ্চিত করুন। আপনি নিজে দাম বদলে থাকলে এটা উপেক্ষা করুন।</p>
+            </div>
+          )}
           {/* Customer Section */}
           <div className="bg-gray-50 rounded-2xl p-3.5 sm:p-4 border border-gray-100">
             <div className="flex items-center justify-between mb-2.5">
@@ -608,44 +631,15 @@ export default function OrderDetailsModal({
                 }`}>{selectedOrderForDetails.status}</span>
               </div>
             </div>
-            <div className="bg-white border border-gray-200 rounded-2xl p-3 sm:p-4">
-              <label className="text-[10px] font-bold text-gray-400 uppercase block mb-2">পেমেন্ট মেথড</label>
-              <select
-                value={selectedOrderForDetails.paymentMethod || "CASH"}
-                onChange={async (e) => {
-                  const newMethod = e.target.value;
-                  setSelectedOrderForDetails((prev: any) => prev ? { ...prev, paymentMethod: newMethod } : null);
-                  await handleUpdatePaymentMethod(selectedOrderForDetails.id, newMethod);
-                }}
-                className="font-bold text-primary uppercase text-xs bg-gray-50 border border-gray-200 rounded px-2 py-1.5 outline-none focus:ring-2 focus:ring-primary shadow-sm w-full cursor-pointer"
-              >
-                <option value="CASH">CASH (ক্যাশ)</option>
-                <option value="BKASH">BKASH (বিকাশ)</option>
-                <option value="NAGAD">NAGAD (নগদ)</option>
-                <option value="DUE">DUE (ডিউ)</option>
-                <option value="BANK">BANK (ব্যাংক)</option>
-                <option value="ONLINE">ONLINE (অনলাইন পেমেন্ট)</option>
-                <option value="N/A">N/A</option>
-              </select>
-            </div>
-            <div className="bg-white border border-gray-200 rounded-2xl p-3 sm:p-4">
-              <label className="text-[10px] font-bold text-gray-400 uppercase block mb-2">ক্যাশ কালেক্ট পরিমাণ</label>
-              <input
-                type="number"
-                value={selectedOrderForDetails.codAmount === undefined ? selectedOrderForDetails.total : selectedOrderForDetails.codAmount}
-                onChange={async (e) => {
-                  const val = e.target.value === "" ? 0 : Number(e.target.value);
-                  setSelectedOrderForDetails((prev: any) => prev ? { ...prev, codAmount: val } : null);
-                  try {
-                    const orderRef = doc(db, "orders", selectedOrderForDetails.id);
-                    await updateDoc(orderRef, { codAmount: val });
-                    setOrderHistory(prev => prev.map(o => o.id === selectedOrderForDetails.id ? { ...o, codAmount: val } : o));
-                  } catch (err) {
-                    console.error("Failed to update COD amount", err);
-                  }
-                }}
-                className="font-bold text-primary text-xs bg-gray-50 border border-gray-200 rounded px-2.5 py-1.5 outline-none focus:ring-2 focus:ring-primary shadow-sm w-full"
-              />
+            <div className="col-span-2 bg-white border border-gray-200 rounded-2xl p-3 sm:p-4">
+              <label className="text-[10px] font-bold text-gray-400 uppercase block mb-2">পেমেন্ট</label>
+              <div className="flex flex-wrap items-center gap-2">
+                <PaymentBadge
+                  order={selectedOrderForDetails}
+                  onSave={(u) => handleUpdatePaymentMethod(selectedOrderForDetails.id, u)}
+                />
+                <span className="text-[11px] font-bold text-gray-600">{paymentSummaryText(selectedOrderForDetails)}</span>
+              </div>
             </div>
           </div>
           )}
@@ -1126,12 +1120,12 @@ export default function OrderDetailsModal({
           })()}
 
           {/* Totals Section */}
-          <div className={`bg-secondary text-white border border-slate-700/60 ${isEditingOrder ? "rounded-2xl p-4 space-y-2.5" : "rounded-[2rem] p-6 sm:p-7 space-y-4 shadow-xl"}`}>
+          <div className={`bg-gray-50 text-gray-900 border border-gray-200 ${isEditingOrder ? "rounded-2xl p-4 space-y-2.5" : "rounded-[2rem] p-6 sm:p-7 space-y-4"}`}>
             {/* ওজন (Weight) */}
-            <div className="flex justify-between items-center text-white/90">
+            <div className="flex justify-between items-center text-gray-700">
               <div className="flex items-center gap-1.5">
-                <span className="text-xs font-bold text-white">ওজন (Weight)</span>
-                <span className="text-[10px] text-gray-300">(কেজি)</span>
+                <span className="text-xs font-bold text-gray-900">ওজন (Weight)</span>
+                <span className="text-[10px] text-gray-500">(কেজি)</span>
               </div>
               <div className="flex items-center gap-2">
                 <input
@@ -1148,21 +1142,21 @@ export default function OrderDetailsModal({
                       handleFinancialChange({ totalWeight: wt });
                     }
                   }}
-                  className="w-20 text-right bg-white/10 text-white border border-white/20 rounded-lg px-2.5 py-1 text-xs font-bold outline-none focus:ring-2 focus:ring-primary focus:bg-white/20 transition-all"
+                  className="w-20 text-right bg-white text-gray-900 border border-gray-200 rounded-lg px-2.5 py-1 text-xs font-bold outline-none focus:ring-2 focus:ring-primary  transition-all"
                   placeholder="0.5"
                 />
-                <span className="text-xs font-bold text-gray-300">kg</span>
+                <span className="text-xs font-bold text-gray-500">kg</span>
               </div>
             </div>
 
             {/* সাব-টোটাল (Subtotal) */}
-            <div className="flex justify-between items-center text-white/90">
+            <div className="flex justify-between items-center text-gray-700">
               <div>
-                <span className="text-xs font-bold text-white">সাব-টোটাল (পণ্যের দাম)</span>
+                <span className="text-xs font-bold text-gray-900">সাব-টোটাল (পণ্যের দাম)</span>
                 <p className="text-[10px] text-gray-400">প্রয়োজনে ম্যানুয়ালি এডিট করতে পারেন</p>
               </div>
               <div className="flex items-center gap-1.5">
-                <span className="text-sm font-bold text-gray-300">৳</span>
+                <span className="text-sm font-bold text-gray-500">৳</span>
                 <input
                   type="number"
                   min="0"
@@ -1176,19 +1170,22 @@ export default function OrderDetailsModal({
                       handleFinancialChange({ subtotal: val });
                     }
                   }}
-                  className="w-32 text-right bg-white/10 text-white border border-white/20 rounded-lg px-2.5 py-1 text-xs font-bold outline-none focus:ring-2 focus:ring-primary focus:bg-white/20 transition-all"
+                  className="w-32 text-right bg-white text-gray-900 border border-gray-200 rounded-lg px-2.5 py-1 text-xs font-bold outline-none focus:ring-2 focus:ring-primary  transition-all"
                 />
               </div>
             </div>
 
             {/* ছাড় / ডিসকাউন্ট (Discount) */}
-            <div className="flex justify-between items-center text-white/90">
+            <div className="flex justify-between items-center text-gray-700">
               <div>
-                <span className="text-xs font-bold text-white">ছাড় / ডিসকাউন্ট</span>
+                <span className="text-xs font-bold text-gray-900">ছাড় / ডিসকাউন্ট</span>
                 <p className="text-[10px] text-gray-400">কাস্টমারকে দেওয়া ডিসকাউন্ট</p>
+                {selectedOrderForDetails.couponCode && (
+                  <p className="text-[10px] font-bold text-gray-700">কুপন: {selectedOrderForDetails.couponCode}{selectedOrderForDetails.couponOffer ? ` (${selectedOrderForDetails.couponOffer})` : ""}</p>
+                )}
               </div>
               <div className="flex items-center gap-1.5">
-                <span className="text-sm font-bold text-gray-300">-৳</span>
+                <span className="text-sm font-bold text-gray-500">-৳</span>
                 <input
                   type="number"
                   min="0"
@@ -1202,17 +1199,17 @@ export default function OrderDetailsModal({
                       handleFinancialChange({ discount: val });
                     }
                   }}
-                  className="w-32 text-right bg-white/10 text-white border border-white/20 rounded-lg px-2.5 py-1 text-xs font-bold outline-none focus:ring-2 focus:ring-primary focus:bg-white/20 transition-all"
+                  className="w-32 text-right bg-white text-gray-900 border border-gray-200 rounded-lg px-2.5 py-1 text-xs font-bold outline-none focus:ring-2 focus:ring-primary  transition-all"
                   placeholder="0"
                 />
               </div>
             </div>
 
             {/* ডেলিভারি চার্জ */}
-            <div className={`flex justify-between items-center text-white/90 border-b border-white/10 ${isEditingOrder ? "pb-2.5" : "pb-4"}`}>
-              <span className="text-xs font-bold text-white">ডেলিভারি চার্জ</span>
+            <div className={`flex justify-between items-center text-gray-700 border-b border-gray-200 ${isEditingOrder ? "pb-2.5" : "pb-4"}`}>
+              <span className="text-xs font-bold text-gray-900">ডেলিভারি চার্জ</span>
               <div className="flex items-center gap-2">
-                <span className="text-sm font-bold text-gray-300">৳</span>
+                <span className="text-sm font-bold text-gray-500">৳</span>
                 <input
                   type="number"
                   min="0"
@@ -1226,7 +1223,7 @@ export default function OrderDetailsModal({
                       handleFinancialChange({ deliveryCharge: val });
                     }
                   }}
-                  className="w-24 text-right bg-white/10 text-white border border-white/20 rounded-lg px-2.5 py-1 outline-none focus:ring-2 focus:ring-primary focus:bg-white/20 text-xs font-bold transition-all"
+                  className="w-24 text-right bg-white text-gray-900 border border-gray-200 rounded-lg px-2.5 py-1 outline-none focus:ring-2 focus:ring-primary  text-xs font-bold transition-all"
                 />
                 <button
                   type="button"
@@ -1237,7 +1234,7 @@ export default function OrderDetailsModal({
                       handleFinancialChange({ deliveryCharge: 0 });
                     }
                   }}
-                  className="text-[10px] bg-white/10 hover:bg-white/20 border border-white/20 text-white font-black px-2.5 py-1 rounded-lg transition-all active:scale-95 cursor-pointer"
+                  className="text-[10px] bg-white hover:bg-gray-100 border border-gray-200 text-gray-700 font-black px-2.5 py-1 rounded-lg transition-all active:scale-95 cursor-pointer"
                 >
                   ফ্রি
                 </button>
@@ -1245,7 +1242,7 @@ export default function OrderDetailsModal({
             </div>
 
             {selectedOrderForDetails.pointsUsed > 0 && (
-              <div className="flex justify-between items-center text-[#ffeb3b] pb-4 border-b border-white/10">
+              <div className="flex justify-between items-center text-emerald-700 pb-4 border-b border-gray-200">
                 <span className="text-xs font-bold">রিওয়ার্ড পয়েন্ট ব্যবহৃত ({selectedOrderForDetails.pointsUsed} পয়েন্ট)</span>
                 <span className="font-bold italic">-৳{selectedOrderForDetails.pointsDiscount || Math.floor(selectedOrderForDetails.pointsUsed / 10)}</span>
               </div>
@@ -1254,10 +1251,10 @@ export default function OrderDetailsModal({
             {/* সর্বমোট (Total) */}
             <div className={`flex justify-between items-center ${isEditingOrder ? "pt-0.5" : "pt-2"}`}>
               <div>
-                <span className="text-base font-black tracking-tight text-white">সর্বমোট</span>
-                <p className="text-[10px] text-gray-300">(সাবটোটাল - ছাড় + ডেলিভারি)</p>
+                <span className="text-base font-black tracking-tight text-gray-900">সর্বমোট</span>
+                <p className="text-[10px] text-gray-500">(সাবটোটাল - ছাড় + ডেলিভারি)</p>
               </div>
-              <span className="text-2xl font-black text-primary">
+              <span className="text-2xl font-black text-gray-900">
                 ৳{Math.max(0, (isEditingOrder ? editSubtotal : orderSubtotal) - (isEditingOrder ? editDiscount : orderDiscount) + (isEditingOrder ? editDelivery : orderDelivery))}
               </span>
             </div>
@@ -1271,17 +1268,29 @@ export default function OrderDetailsModal({
               <button
                 type="button"
                 onClick={() => setIsEditingOrder(false)}
-                className="px-4 sm:px-5 py-3 rounded-xl border border-gray-200 bg-white text-gray-700 font-bold text-xs sm:text-sm hover:bg-gray-100 transition-all cursor-pointer"
+                className="px-3 sm:px-5 py-3 rounded-xl border border-gray-200 bg-white text-gray-700 font-bold text-xs sm:text-sm hover:bg-gray-100 transition-all cursor-pointer"
               >
-                বাতিল করুন
+                বাতিল
               </button>
+              <label className="sr-only" htmlFor="edit-order-status">অর্ডারের স্ট্যাটাস</label>
+              <select
+                id="edit-order-status"
+                value={editingOrderData.status || selectedOrderForDetails.status || 'pending'}
+                onChange={(e) => setEditingOrderData({ ...editingOrderData, status: e.target.value })}
+                className={`${orderStatusChip(editingOrderData.status || selectedOrderForDetails.status)} py-3 pl-3 pr-1 text-xs sm:text-sm font-bold outline-none cursor-pointer w-[118px] sm:w-[140px] shrink-0`}
+                title="সেভ করলে এই স্ট্যাটাসও সেট হবে"
+              >
+                {ORDER_STATUSES.map((st) => (
+                  <option key={st} value={st}>{ORDER_STATUS_LABEL[st]}</option>
+                ))}
+              </select>
               <button
                 type="button"
                 disabled={displayItems.length === 0}
                 onClick={handleUpdateOrderDetails}
                 className="flex-1 bg-primary hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed text-white py-3 rounded-xl font-bold text-xs sm:text-sm shadow-sm active:scale-95 transition-all flex items-center justify-center gap-2 cursor-pointer"
               >
-                <Check size={16} /> পরিবর্তন সেভ করুন
+                <Check size={16} /> সেভ করুন
               </button>
             </>
           ) : (

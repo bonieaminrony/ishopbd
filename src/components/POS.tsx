@@ -67,7 +67,7 @@ export default function POS({
   const [discountType, setDiscountType] = useState<'flat' | 'percent'>('flat');
   const [deliveryFee, setDeliveryFee] = useState<string>('0');
   const [paidAmount, setPaidAmount] = useState<string>('');
-  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'bkash' | 'nagad' | 'card' | 'due' | 'cod'>('cash');
+  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'bkash' | 'nagad' | 'bank' | 'card' | 'due' | 'cod'>('cash');
   
   // UI States
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -218,7 +218,7 @@ export default function POS({
     );
 
     if (isClothing) {
-      return ['M', 'L', 'XL', 'XXL'];
+      return ['M', 'L', 'XL', 'XXL', '3XL'];
     }
 
     return [];
@@ -1350,12 +1350,13 @@ export default function POS({
               {/* Payment Methods */}
               <div>
                 <label className="text-[10px] font-bold text-gray-600 block mb-1.5">Payment Method</label>
-                <div className="grid grid-cols-3 sm:grid-cols-6 gap-1">
+                <div className="grid grid-cols-4 sm:grid-cols-7 gap-1">
                   {[
-                    { id: 'cash', label: 'Cash (নগদ)' },
+                    { id: 'cash', label: 'Cash (ক্যাশ)' },
                     { id: 'cod', label: 'COD (কুরিয়ার)' },
                     { id: 'bkash', label: 'bKash' },
                     { id: 'nagad', label: 'Nagad' },
+                    { id: 'bank', label: 'Bank' },
                     { id: 'card', label: 'Card' },
                     { id: 'due', label: 'Due (বকেয়া)' },
                   ].map(m => (

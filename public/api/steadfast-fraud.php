@@ -307,10 +307,53 @@ function callSteadfastApi($url, $apiKey, $secretKey) {
     return ['code' => $httpCode, 'body' => $response];
 }
 
+// Which Steadfast address answers. Before, every check called /score first and, on a 404,
+// called the plain address too: two searches from the daily limit for one check.
+function steadfastEndpointFile() {
+    return rtrim(sys_get_temp_dir(), '/\\') . '/ishopbd_sf_fraud_endpoint.txt';
+}
+function steadfastPreferredEndpoint() {
+    $v = trim((string)@file_get_contents(steadfastEndpointFile()));
+    return $v === 'score' ? 'score' : ($v === 'plain' ? 'plain' : '');
+}
+function steadfastEndpointUrl($kind, $phone) {
+    return $kind === 'score'
+        ? 'https://portal.packzy.com/api/v1/fraud_check/score/' . urlencode($phone)
+        : 'https://portal.packzy.com/api/v1/fraud_check/' . urlencode($phone);
+}
+
+// Live checks made today (Bangladesh time), shown to the admin after each check.
+function steadfastUsageFile() {
+    return rtrim(sys_get_temp_dir(), '/\\') . '/ishopbd_sf_fraud_usage.json';
+}
+function steadfastUsageToday() {
+    $today = gmdate('Y-m-d', time() + 6 * 3600);
+    $u = json_decode((string)@file_get_contents(steadfastUsageFile()), true);
+    return (is_array($u) && ($u['date'] ?? '') === $today) ? intval($u['count'] ?? 0) : 0;
+}
+function steadfastCountUsage($calls) {
+    $today = gmdate('Y-m-d', time() + 6 * 3600);
+    $count = steadfastUsageToday() + $calls;
+    @file_put_contents(steadfastUsageFile(), json_encode(['date' => $today, 'count' => $count]), LOCK_EX);
+    return $count;
+}
+
 function steadfastFetchLiveAndCache($phone, $apiKey, $secretKey) {
-    $result = callSteadfastApi('https://portal.packzy.com/api/v1/fraud_check/score/' . urlencode($phone), $apiKey, $secretKey);
-    if ($result['code'] === 404) {
-        $result = callSteadfastApi('https://portal.packzy.com/api/v1/fraud_check/' . urlencode($phone), $apiKey, $secretKey);
+    $preferred = steadfastPreferredEndpoint();
+    if ($preferred !== '') {
+        $result = callSteadfastApi(steadfastEndpointUrl($preferred, $phone), $apiKey, $secretKey);
+        steadfastCountUsage(1);
+    } else {
+        // First check ever on this server: find the address that works and remember it.
+        $result = callSteadfastApi(steadfastEndpointUrl('score', $phone), $apiKey, $secretKey);
+        steadfastCountUsage(1);
+        if ($result['code'] === 404) {
+            $result = callSteadfastApi(steadfastEndpointUrl('plain', $phone), $apiKey, $secretKey);
+            steadfastCountUsage(1);
+            if ($result['code'] === 200) @file_put_contents(steadfastEndpointFile(), 'plain', LOCK_EX);
+        } elseif ($result['code'] === 200) {
+            @file_put_contents(steadfastEndpointFile(), 'score', LOCK_EX);
+        }
     }
 
     $httpCode = intval($result['code']);
@@ -348,10 +391,7 @@ $cacheTtlSeconds = 10 * 365 * 24 * 60 * 60;
 if ($isBatchRequest) {
     $body = json_decode(file_get_contents('php://input'), true) ?: [];
     $rawPhones = is_array($body['phones'] ?? null) ? $body['phones'] : [];
-    $forceRefresh = !empty($body['forceRefresh']);
-    // cacheOnly: the order list loading saved reports. Never call Steadfast for it; a live check
-    // happens only when the admin presses Check / Refresh on one customer.
-    $cacheOnly = !empty($body['cacheOnly']);
+    $forceRefresh = false;
 
     $uniquePhones = [];
     foreach ($rawPhones as $rp) {
@@ -391,35 +431,11 @@ if ($isBatchRequest) {
                 }
             }
         }
-    } else {
-        $uncachedPhones = $uniquePhones;
     }
 
+    // The order list only reads saved reports. It never asks Steadfast, whatever the request says;
+    // a live check happens only when the admin presses Check on one customer (?refresh=1).
     $rateLimited = steadfastGetCooldownRemaining() > 0;
-    $maxLiveFetch = 4;
-    if (!$cacheOnly && !$rateLimited && !empty($uncachedPhones)) {
-        list($apiKey, $secretKey) = steadfastResolveCredentials();
-        if ($apiKey === '' || $secretKey === '') {
-            foreach ($uncachedPhones as $p) {
-                $errors[$p] = 'Steadfast API credentials missing on server.';
-            }
-        } else {
-            $liveTargets = array_slice($uncachedPhones, 0, $maxLiveFetch);
-            foreach ($liveTargets as $p) {
-                $live = steadfastFetchLiveAndCache($p, $apiKey, $secretKey);
-                if ($live['ok']) {
-                    $results[$p] = $live['data'];
-                    $fetchedPhones[] = $p;
-                } else {
-                    $errors[$p] = $live['error'];
-                    if (intval($live['status']) === 429) {
-                        $rateLimited = true;
-                        break;
-                    }
-                }
-            }
-        }
-    }
 
     echo json_encode([
         'success' => true,
@@ -428,6 +444,7 @@ if ($isBatchRequest) {
         'cachedPhones' => $cachedPhones,
         'fetchedPhones' => $fetchedPhones,
         'rateLimited' => $rateLimited,
+        'checksToday' => steadfastUsageToday(),
     ]);
     exit;
 }
@@ -441,24 +458,32 @@ if ($phone === '' || strlen($phone) < 6) {
 
 $forceRefresh = isset($_GET['refresh']) && ($_GET['refresh'] === '1' || $_GET['refresh'] === 'true');
 
-if (!$forceRefresh) {
-    $local = steadfastReadLocalCache($phone, $cacheTtlSeconds);
-    if ($local) {
-        echo json_encode(['success' => true, 'cached' => true, 'data' => $local]);
-        exit;
-    }
-
+$saved = steadfastReadLocalCache($phone, $cacheTtlSeconds);
+if (!$saved) {
     $fsFound = steadfastFirestoreBatchReadCache([$phone], $cacheTtlSeconds);
-    if (isset($fsFound[$phone])) {
-        echo json_encode(['success' => true, 'cached' => true, 'data' => $fsFound[$phone]]);
-        exit;
-    }
+    $saved = $fsFound[$phone] ?? null;
+}
 
-    if (steadfastGetCooldownRemaining() > 0) {
-        http_response_code(429);
-        echo json_encode(['success' => false, 'error' => 'Steadfast courier search rate limit reached. Please retry shortly.']);
-        exit;
+if (!$forceRefresh) {
+    // Opening an order or a list never spends a search: only saved results are returned.
+    if ($saved) {
+        echo json_encode(['success' => true, 'cached' => true, 'data' => $saved, 'checksToday' => steadfastUsageToday()]);
+    } else {
+        echo json_encode(['success' => false, 'notChecked' => true, 'error' => 'এখনো চেক করা হয়নি। চেক বাটন চাপুন।', 'checksToday' => steadfastUsageToday()]);
     }
+    exit;
+}
+
+// A second tap within 3 minutes gets the result that was just fetched instead of another search.
+if ($saved && !empty($saved['fetched_at']) && (time() - strtotime((string)$saved['fetched_at'])) < 180) {
+    echo json_encode(['success' => true, 'cached' => true, 'data' => $saved, 'checksToday' => steadfastUsageToday()]);
+    exit;
+}
+
+if (steadfastGetCooldownRemaining() > 0) {
+    http_response_code(429);
+    echo json_encode(['success' => false, 'error' => 'Steadfast courier search rate limit reached. Please retry shortly.', 'checksToday' => steadfastUsageToday()]);
+    exit;
 }
 
 list($apiKey, $secretKey) = steadfastResolveCredentials();
@@ -470,9 +495,9 @@ if ($apiKey === '' || $secretKey === '') {
 
 $live = steadfastFetchLiveAndCache($phone, $apiKey, $secretKey);
 if ($live['ok']) {
-    echo json_encode(['success' => true, 'cached' => false, 'data' => $live['data']]);
+    echo json_encode(['success' => true, 'cached' => false, 'data' => $live['data'], 'checksToday' => steadfastUsageToday()]);
 } else {
     http_response_code($live['status']);
-    echo json_encode(['success' => false, 'error' => $live['error']]);
+    echo json_encode(['success' => false, 'error' => $live['error'], 'checksToday' => steadfastUsageToday()]);
 }
 ?>

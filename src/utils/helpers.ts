@@ -767,3 +767,11 @@ export const resolveCategoryFromLocation = (
     : 'all';
   return { category, subcategory };
 };
+
+/**
+ * True only on the local dev server (Node), which has a few extra API routes
+ * (/api/reviews, /api/ai-recommendations). The live PHP site does not, so calling them there
+ * only produced 404s on every product page.
+ */
+export const hasNodeApi = (): boolean =>
+  typeof window !== "undefined" && /^(localhost|127\.0\.0\.1)$/.test(window.location.hostname);

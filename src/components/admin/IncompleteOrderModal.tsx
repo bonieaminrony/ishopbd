@@ -60,7 +60,19 @@ export interface CompleteIncompleteOrderPayload {
   note: string;
   sendSms: boolean;
   items: EditableIncompleteItem[];
+  /** Create Order: where the customer reached us (whatsapp, messenger, phone ...) */
+  orderReference?: string;
 }
+
+export const ORDER_REFERENCES: { id: string; label: string }[] = [
+  { id: 'whatsapp', label: 'WhatsApp' },
+  { id: 'messenger', label: 'Messenger' },
+  { id: 'phone', label: 'ফোন কল' },
+  { id: 'facebook', label: 'Facebook' },
+  { id: 'instagram', label: 'Instagram' },
+  { id: 'tiktok', label: 'TikTok' },
+  { id: 'imo', label: 'imo' },
+];
 
 export interface IncompleteOrderModalProps {
   order: any | null;
@@ -213,6 +225,7 @@ export default function IncompleteOrderModal({
   const [deliveryCharge, setDeliveryCharge] = useState<number>(0);
   const [discount, setDiscount] = useState<number>(0);
   const [customTotal, setCustomTotal] = useState<number | null>(null);
+  const [orderReference, setOrderReference] = useState<string>('');
   const [paymentMethod, setPaymentMethod] = useState<'cod' | 'bkash' | 'nagad'>('cod');
   const [transId, setTransId] = useState('');
   const [status, setStatus] = useState<'pending' | 'confirmed'>('pending');
@@ -287,6 +300,7 @@ export default function IncompleteOrderModal({
     setPaymentMethod('cod');
     setTransId('');
     setStatus(isCreate ? 'confirmed' : 'pending');
+    setOrderReference('');
     setNote(String(order.note || ''));
     setProductQuery('');
     setIsProductListOpen(false);
@@ -464,6 +478,7 @@ export default function IncompleteOrderModal({
         note: note.trim(),
         sendSms,
         items,
+        orderReference: isCreate ? orderReference || undefined : undefined,
       });
       onClose();
     } catch (err: any) {
@@ -530,6 +545,27 @@ export default function IncompleteOrderModal({
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 space-y-5">
+          {isCreate && (
+            <div>
+              <p className="text-[11px] font-bold text-gray-600 mb-1.5">অর্ডার কোথা থেকে এসেছে</p>
+              <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="অর্ডার কোথা থেকে এসেছে">
+                {ORDER_REFERENCES.map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={orderReference === r.id}
+                    onClick={() => setOrderReference(orderReference === r.id ? '' : r.id)}
+                    className={`h-9 px-3 rounded-lg text-xs font-bold border cursor-pointer ${
+                      orderReference === r.id ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50'
+                    }`}
+                  >
+                    {r.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {/* Customer & Steadfast Verification Card */}
           <div className="bg-gray-50/70 border border-gray-200/80 rounded-2xl p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">

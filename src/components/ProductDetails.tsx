@@ -1,8 +1,8 @@
 import React from 'react';
 import axios from 'axios';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Star, Share2, Heart, Truck, Plus, Zap, ChevronDown, Check, ShoppingCart, Tag, Box, ShieldCheck, CheckCircle2, List, LayoutGrid, Camera, CreditCard, Link as LinkIcon, Bookmark, Info, MessageSquare, ArrowRight, Ruler } from 'lucide-react';
-import { getProductPath } from '../utils/helpers';
+import { Headset, X, Star, Share2, Heart, Truck, Plus, Zap, ChevronDown, Check, ShoppingCart, Tag, Box, ShieldCheck, CheckCircle2, List, LayoutGrid, Camera, CreditCard, Link as LinkIcon, Bookmark, Info, MessageSquare, ArrowRight, Ruler } from 'lucide-react';
+import { hasNodeApi, getProductPath } from '../utils/helpers';
 import ProductSizeGuideInline from './ProductSizeGuide';
 import MobileInlineOrderForm from './MobileInlineOrderForm';
 import { MiniProductCard, OptionChip, OptionGroup, PillButton, RatingStars, Tabs } from './ui/ds';
@@ -90,6 +90,8 @@ export interface ProductDetailsProps {
   openProductDetails: any;
   handleBuyNow: any;
   isProductDetailsOpen: any;
+  onSupportClick?: () => void;
+  inlineCoupon?: any;
   products: any[];
   searchQuery?: string;
 }
@@ -179,6 +181,8 @@ export default function ProductDetails(props: ProductDetailsProps) {
     isProductDetailsOpen,
     products,
     searchQuery,
+    onSupportClick,
+    inlineCoupon,
   } = props;
 
   const mobileQuery = '(max-width: 767px)';
@@ -255,7 +259,7 @@ export default function ProductDetails(props: ProductDetailsProps) {
   }, [selectedProduct?.id]);
 
   const isClothingProduct = Boolean(
-    selectedProduct?.showSizeGuide || (
+    selectedProduct?.showSizeGuide || (Array.isArray(selectedProduct?.sizeGuideData?.rows) && selectedProduct.sizeGuideData.rows.length > 0) || (
       (selectedProduct?.category && /jacket|clothing|পোশাক|জ্যাকেট|winter|হুডি|hoodie|shirt|শার্ট|panjabi|পাঞ্জাবি|পাঞ্জাবী|t-shirt|টি-শার্ট|polo|পোলো|pant|প্যান্ট|ড্রপ শোল্ডার/i.test(selectedProduct.category)) ||
       (selectedProduct?.name && /jacket|জ্যাকেট|হুডি|hoodie|ব্লেজার|সোয়েটার|শার্ট|shirt|t-shirt|টি-শার্ট|polo|পোলো|পাঞ্জাবি|panjabi|পাঞ্জাবী|pant|প্যান্ট|ড্রপ শোল্ডার/i.test(selectedProduct.name)) ||
       (selectedProduct?.variants && selectedProduct.variants.some((v: any) => /^(S|M|L|XL|XXL|2XL|3XL|38|40|42|44)$/i.test(String(v.size || '').trim())))
@@ -307,6 +311,7 @@ export default function ProductDetails(props: ProductDetailsProps) {
       // First, set standard recommendations immediately so the UI doesn't hang
       setAiRecommendations(relatedProducts.slice(0, 5));
       setIsAiLoading(false); // Disable the skeleton loader immediately
+      if (!hasNodeApi()) return; // the live site has no AI recommendation service
       
       try {
         const res = await axios.post("/api/ai-recommendations", {
@@ -346,7 +351,7 @@ export default function ProductDetails(props: ProductDetailsProps) {
             className="relative bg-transparent w-full flex flex-col md:flex-row overflow-hidden"
           >
               {/* Product Image Gallery */}
-              <div className="w-full md:w-1/2 bg-transparent flex flex-col items-center justify-start p-4 md:p-6 md:pt-4 border-b md:border-b-0 md:border-r border-gray-200 mt-4 md:mt-0">
+              <div className="w-full md:w-1/2 bg-transparent flex flex-col items-center justify-start pt-3 pb-4 md:p-6 md:pt-4 border-b md:border-b-0 md:border-r border-gray-200 mt-2 md:mt-0">
                   <div className="mb-3 w-full flex items-center justify-between gap-2 md:hidden">
                     <RatingStars
                       rating={selectedProduct.rating}
@@ -421,7 +426,7 @@ export default function ProductDetails(props: ProductDetailsProps) {
                 )}
               </div>
               {/* Product Info */}
-              <div className="w-full md:w-1/2 p-6 md:px-10 md:pb-10 md:pt-4 flex flex-col">
+              <div className="w-full md:w-1/2 pt-4 pb-6 md:px-10 md:pb-10 md:pt-4 flex flex-col">
                 
                 <div className="mb-4">
                   {/* Top Action Bar */}
@@ -483,23 +488,23 @@ export default function ProductDetails(props: ProductDetailsProps) {
                   </div>
 
                   {/* Badges as a unified grid bar */}
-                  <div className="border border-gray-200/80 rounded-xl overflow-hidden bg-gray-50/50 flex flex-wrap md:flex-nowrap divide-y md:divide-y-0 md:divide-x divide-gray-200/80 mb-6">
-                     <div className="flex-grow flex-shrink-0 md:flex-1 px-4 py-3 flex items-center justify-center gap-1.5 text-xs md:text-sm font-medium text-gray-700">
-                        <span className="text-gray-400">Status:</span>
+                  <div className={`border border-gray-200 rounded-xl overflow-hidden bg-gray-50/50 grid ${selectedProduct.code ? "grid-cols-3" : "grid-cols-2"} md:flex divide-x divide-gray-200 mb-5`}>
+                     <div className="min-w-0 md:flex-1 px-2 md:px-4 py-2.5 md:py-3 flex flex-col md:flex-row items-center justify-center gap-0.5 md:gap-1.5 text-[13px] md:text-sm font-medium text-gray-700 text-center">
+                        <span className="text-gray-400 text-[11px] md:text-sm">Status<span className="hidden md:inline">:</span></span>
                         <span className="text-gray-900 font-semibold">{
                             selectedProduct.isComingSoon ? "Pre-Order" :
                             ((selectedProduct.variants && selectedProduct.variants.length > 0 ? selectedProduct.variants.every(v => (Number(v.stock) || 0) <= 0) : (selectedProduct.stock !== undefined && selectedProduct.stock !== null ? Number(selectedProduct.stock) <= 0 : false))) ? "Out of Stock" : "In Stock"
                         }</span>
                      </div>
                      {selectedProduct.code && (
-                       <div className="flex-grow flex-shrink-0 md:flex-1 px-4 py-3 flex items-center justify-center gap-1.5 text-xs md:text-sm font-medium text-gray-700">
-                          <span className="text-gray-400">Product Code:</span>
-                          <span className="text-gray-900 font-semibold">{selectedProduct.code}</span>
+                       <div className="min-w-0 md:flex-1 px-2 md:px-4 py-2.5 md:py-3 flex flex-col md:flex-row items-center justify-center gap-0.5 md:gap-1.5 text-[13px] md:text-sm font-medium text-gray-700 text-center">
+                          <span className="text-gray-400 text-[11px] md:text-sm">Code<span className="hidden md:inline">:</span></span>
+                          <span className="text-gray-900 font-semibold truncate max-w-full">{selectedProduct.code}</span>
                        </div>
                      )}
-                     <div className="flex-grow flex-shrink-0 md:flex-1 px-4 py-3 flex items-center justify-center gap-1.5 text-xs md:text-sm font-medium text-gray-700">
-                        <span className="text-gray-400">Brand:</span>
-                        <span className="text-gray-900 font-semibold">{selectedProduct.brand || selectedProduct.category || "General"}</span>
+                     <div className="min-w-0 md:flex-1 px-2 md:px-4 py-2.5 md:py-3 flex flex-col md:flex-row items-center justify-center gap-0.5 md:gap-1.5 text-[13px] md:text-sm font-medium text-gray-700 text-center">
+                        <span className="text-gray-400 text-[11px] md:text-sm">Brand<span className="hidden md:inline">:</span></span>
+                        <span className="text-gray-900 font-semibold truncate max-w-full">{selectedProduct.brand || selectedProduct.category || "General"}</span>
                      </div>
                   </div>
                   
@@ -658,6 +663,7 @@ export default function ProductDetails(props: ProductDetailsProps) {
                             selectedSize={tempSelectedSize}
                             availableSizes={sizes}
                             productName={selectedProduct?.name}
+                            sizeGuideData={selectedProduct?.sizeGuideData}
                           />
                         )}
                       </div>
@@ -848,6 +854,8 @@ export default function ProductDetails(props: ProductDetailsProps) {
                     selectSavedProfile={selectSavedProfile}
                     onSubmit={handleInlineOrderSubmit}
                     isProcessing={Boolean(isInlineOrderProcessing)}
+                    onSupportClick={onSupportClick}
+                    coupon={inlineCoupon}
                     wholesaleMismatch={Boolean(selectedProduct.wholesaleTiers?.some((tier: any) => tempSelectedQty >= tier.minQty)) && sumValues(wholesaleSizeQty) !== tempSelectedQty}
                   />
               </div>
@@ -1308,6 +1316,17 @@ export default function ProductDetails(props: ProductDetailsProps) {
           </div>
 
           <div className="flex items-center gap-2 flex-1 justify-end">
+            {onSupportClick && (
+              <button
+                type="button"
+                onClick={onSupportClick}
+                className="w-[46px] h-[46px] bg-gray-100 active:bg-gray-200 text-gray-700 rounded-xl flex items-center justify-center border border-gray-200 shrink-0 touch-manipulation"
+                title={t("সাপোর্ট", "Support")}
+                aria-label={t("সাপোর্ট", "Support")}
+              >
+                <Headset size={19} />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {

@@ -1,7 +1,7 @@
 
 import React, { lazy, Suspense, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { AlertCircle, Ban, Bell, Calendar, Camera, Check, CheckCircle, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleDot, Clock, Copy, Download, Edit, Edit2, Edit3, Eye, Gift, Headset, Heart, History, ImageIcon, Landmark, LayoutGrid, LayoutTemplate, List, Loader2, MessageSquare, MessageCircle, MapPin, Mic, MoreVertical, Phone, Plus, PlusCircle, Printer, Receipt, RefreshCcw, Search, Send, Share2, ShieldCheck, ShoppingBag, ShoppingCart, Square, Star, Tag, ThumbsUp, Trash2, TrendingUp, Truck, Upload, User, UserCheck, Users, Wallet, X, XCircle, Settings, Package, RotateCcw, Activity, DollarSign, ArrowUpRight, Percent, Filter, Layers, BarChart2, Zap } from 'lucide-react';
+import { AlertCircle, Ban, Bell, Calendar, Camera, Check, CheckCircle, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleDot, Clock, Copy, Download, Edit, Edit2, Edit3, Eye, Gift, Headset, Heart, History, ImageIcon, Landmark, LayoutGrid, LayoutTemplate, List, Loader2, MessageSquare, MessageCircle, MapPin, Mic, MoreVertical, Phone, Plus, PlusCircle, Printer, Receipt, RefreshCcw, Search, Send, Share2, ShieldCheck, ShoppingBag, ShoppingCart, Square, Star, Tag, ThumbsUp, Trash2, TrendingUp, Truck, Upload, User, UserCheck, Users, Wallet, X, XCircle, Settings, Package, RotateCcw, Activity, DollarSign, ArrowUpRight, Percent, Filter, Layers, BarChart2, Zap, Sun, Moon, Ticket } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { db } from '../lib/firebase';
 import { collection, doc, getDocs, updateDoc, deleteDoc, query, limit, arrayUnion, arrayRemove } from 'firebase/firestore';
@@ -9,12 +9,14 @@ import { getProductSlug, getProductPath, formatEnglishDateTime } from '../utils/
 import AdminOrdersTab from './admin/AdminOrdersTab';
 import AdminReviewsTab from './admin/AdminReviewsTab';
 import AdminAnalyticsTab from './admin/AdminAnalyticsTab';
+import AdminCouponsTab from './admin/AdminCouponsTab';
 
 const POS = lazy(() => import('./POS'));
 const ProfitAnalysis = lazy(() => import('./ProfitAnalysis'));
 const MarketingSettings = lazy(() =>
   import('./MarketingSettings').then((m) => ({ default: m.MarketingSettings }))
 );
+import { isIncompleteArchived } from '../utils/incompleteArchive';
 const AdminIncompleteOrdersTab = lazy(() => import('./admin/AdminIncompleteOrdersTab'));
 const AdminProductsTab = lazy(() => import('./admin/AdminProductsTab'));
 const AdminCategoriesTab = lazy(() => import('./admin/AdminCategoriesTab'));
@@ -426,6 +428,7 @@ export default function AdminPanel(props: AdminPanelProps) {
         cleanDigits.length >= 6
       );
       if (!hasRealPhone) return false;
+      if (isIncompleteArchived(inc)) return false;
 
       const hasSame = (orderHistory || []).some((o: any) => {
         if (!o || o.deleted || o.status === 'cancelled') return false;
@@ -478,13 +481,29 @@ export default function AdminPanel(props: AdminPanelProps) {
     return Math.max(0, Number(p.stock) || 0);
   }, []);
 
-  // Black & gold admin theme: active only while the admin panel is open (see "ADMIN DASHBOARD" in index.css)
+  // Admin theme: night (black) or day (off-white), chosen with the sun/moon button and remembered
+  // on this device. Active only while the admin panel is open (see "ADMIN DASHBOARD" in index.css).
+  const [adminTheme, setAdminTheme] = React.useState<"dark" | "light">(() => {
+    try {
+      return localStorage.getItem("ishopbd_admin_theme") === "light" ? "light" : "dark";
+    } catch {
+      return "dark";
+    }
+  });
+  const toggleAdminTheme = () =>
+    setAdminTheme((t) => {
+      const next = t === "dark" ? "light" : "dark";
+      try {
+        localStorage.setItem("ishopbd_admin_theme", next);
+      } catch {}
+      return next;
+    });
   React.useEffect(() => {
     const root = document.documentElement;
-    if (isAdminOpen) root.classList.add("admin-dark");
-    else root.classList.remove("admin-dark");
-    return () => root.classList.remove("admin-dark");
-  }, [isAdminOpen]);
+    root.classList.remove("admin-dark", "admin-light");
+    if (isAdminOpen) root.classList.add(adminTheme === "light" ? "admin-light" : "admin-dark");
+    return () => root.classList.remove("admin-dark", "admin-light");
+  }, [isAdminOpen, adminTheme]);
 
   return (
     <>
@@ -512,12 +531,24 @@ export default function AdminPanel(props: AdminPanelProps) {
                       </p>
                     </div>
                   </div>
-                  <button
-                    onClick={() => setIsAdminOpen(false)}
-                    className="md:hidden p-2 text-gray-400 hover:text-red-500 hover:bg-gray-200/50 rounded-full transition-colors"
-                  >
-                    <X size={20} />
-                  </button>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={toggleAdminTheme}
+                      className="w-9 h-9 shrink-0 rounded-full border border-gray-200 bg-white text-gray-700 hover:text-gray-900 flex items-center justify-center transition-colors cursor-pointer"
+                      aria-label={adminTheme === "dark" ? "দিনের থিমে যান" : "রাতের থিমে যান"}
+                      title={adminTheme === "dark" ? "দিনের থিম (সাদা)" : "রাতের থিম (কালো)"}
+                    >
+                      {adminTheme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+                    </button>
+                    <button
+                      onClick={() => setIsAdminOpen(false)}
+                      aria-label="Close admin"
+                      className="md:hidden p-2 text-gray-400 hover:text-red-500 hover:bg-gray-200/50 rounded-full transition-colors"
+                    >
+                      <X size={20} />
+                    </button>
+                  </div>
                 </div>
                 
                 <div className="flex-1 w-full hidden md:flex flex-col gap-2">
@@ -642,9 +673,15 @@ export default function AdminPanel(props: AdminPanelProps) {
                         </button>
                         <button
                           onClick={() => setAdminTab("bulk_sms")}
-                          className={`text-sm font-bold transition-all flex items-center justify-start gap-3 px-4 py-3 rounded-xl w-full ${adminTab === "bulk_sms" ? "bg-teal-500 text-white shadow-md shadow-teal-500/20" : "text-gray-600 hover:bg-gray-200/50 hover:text-gray-900"}`}
+                          className={`text-sm font-bold transition-all flex items-center justify-start gap-3 px-4 py-3 rounded-xl w-full ${adminTab === "bulk_sms" ? "bg-primary text-white shadow-md shadow-primary/20" : "text-gray-600 hover:bg-gray-200/50 hover:text-gray-900"}`}
                         >
                           <MessageSquare size={18} /> Bulk SMS
+                        </button>
+                        <button
+                          onClick={() => setAdminTab("coupons")}
+                          className={`text-sm font-bold transition-all flex items-center justify-start gap-3 px-4 py-3 rounded-xl w-full ${adminTab === "coupons" ? "bg-primary text-white shadow-md shadow-primary/20" : "text-gray-600 hover:bg-gray-200/50 hover:text-gray-900"}`}
+                        >
+                          <Ticket size={18} /> Coupons
                         </button>
                         <button
                           onClick={() => setAdminTab("reviews")}
@@ -708,6 +745,7 @@ export default function AdminPanel(props: AdminPanelProps) {
                           { id: "users", icon: Users, label: "Users" },
                           { id: "campaigns", icon: Gift, label: "Campaigns" },
                           { id: "bulk_sms", icon: MessageSquare, label: "Bulk SMS" },
+                          { id: "coupons", icon: Ticket, label: "Coupons" },
                           { id: "reviews", icon: Star, label: `Reviews (${(adminReviews || []).filter((r: any) => r.status === "pending").length > 0 ? `${(adminReviews || []).filter((r: any) => r.status === "pending").length} Pending` : (adminReviews || []).length})` },
                           ...(isMasterAdmin ? [
                             { id: "profit_analysis", icon: TrendingUp, label: "Accounts" },
@@ -931,305 +969,286 @@ export default function AdminPanel(props: AdminPanelProps) {
                     isAdminReviewsLoading={isAdminReviewsLoading}
                   />
                 )}
+                {adminTab === "coupons" && (
+                  <AdminCouponsTab legacyCoupons={siteConfig?.coupons || []} products={products} orderHistory={orderHistory} />
+                )}
                 {/* Bulk SMS Tab */}
-                {adminTab === "bulk_sms" && (
-                  <div className="flex-1 overflow-y-auto p-4 md:p-8 bg-gray-50/30">
-                    <div className="max-w-5xl mx-auto space-y-6">
-                      {/* Header */}
-                      <div className="bg-gradient-to-r from-teal-500 to-emerald-600 p-6 md:p-8 rounded-[2rem] text-white shadow-lg">
-                        <div className="flex items-center gap-3 mb-2">
-                          <MessageSquare size={28} />
-                          <h3 className="text-2xl font-bold">Bulk SMS</h3>
-                        </div>
-                        <p className="text-teal-100 text-sm">Send Bulk SMS to all customer phone numbers</p>
-                        <div className="flex flex-wrap gap-4 mt-4">
-                          <div className="bg-white/20 backdrop-blur-sm px-4 py-2 rounded-xl">
-                            <span className="text-xs text-teal-100">Total Unique Numbers</span>
-                            <p className="text-xl font-bold">{allOrderPhones.length}</p>
+                {adminTab === "bulk_sms" && (() => {
+                  // Numbers, names and the current page (computed once per render)
+                  const nameByPhone = new Map<string, string>();
+                  for (const o of orderHistory as any[]) {
+                    if (o?.customerPhone && o?.customerName && !nameByPhone.has(o.customerPhone)) nameByPhone.set(o.customerPhone, o.customerName);
+                  }
+                  const filtered = allOrderPhones.filter((p: string) => !bulkSmsSearch || p.includes(bulkSmsSearch));
+                  const totalPages = Math.ceil(filtered.length / BULK_SMS_PAGE_SIZE);
+                  const pagePhones = filtered.slice(bulkSmsPage * BULK_SMS_PAGE_SIZE, (bulkSmsPage + 1) * BULK_SMS_PAGE_SIZE);
+                  const pageSelectedCount = pagePhones.filter((p: string) => bulkSmsSelectedPhones.has(p)).length;
+                  // Bangla text: 70 letters per SMS (67 when split); English: 160 (153 when split)
+                  const isUnicode = /[^\x00-\x7F]/.test(bulkSmsMessage);
+                  const len = bulkSmsMessage.length;
+                  const smsParts = len === 0 ? 0 : isUnicode ? (len <= 70 ? 1 : Math.ceil(len / 67)) : len <= 160 ? 1 : Math.ceil(len / 153);
+                  const canSend = !isSendingBulkSms && bulkSmsSelectedPhones.size > 0 && Boolean(bulkSmsMessage.trim());
+                  const setPageSelection = (add: boolean) => {
+                    const next = new Set(bulkSmsSelectedPhones);
+                    pagePhones.forEach((p: string) => (add ? next.add(p) : next.delete(p)));
+                    setBulkSmsSelectedPhones(next);
+                  };
+                  const ghostBtn = "h-9 px-3 rounded-lg text-xs font-bold border border-gray-200 bg-white text-gray-700 hover:bg-gray-50 transition-colors whitespace-nowrap cursor-pointer flex items-center gap-1.5";
+                  return (
+                    <div className="flex-1 overflow-y-auto p-4 md:p-8">
+                      <div className="space-y-5">
+                        {/* Title + numbers */}
+                        <div className="flex flex-col md:flex-row md:items-end justify-between gap-3">
+                          <div>
+                            <h3 className="text-2xl font-extrabold text-gray-900 flex items-center gap-2">
+                              <MessageSquare size={22} /> Bulk SMS
+                            </h3>
+                            <p className="text-sm text-gray-500 mt-1">অর্ডার করা কাস্টমারদের একসাথে SMS পাঠান</p>
                           </div>
-                          <div className="bg-white/20 backdrop-blur-sm px-4 py-2 rounded-xl">
-                            <span className="text-xs text-teal-100">Selected</span>
-                            <p className="text-xl font-bold">{bulkSmsSelectedPhones.size}</p>
-                          </div>
-                          <div className="bg-white/20 backdrop-blur-sm px-4 py-2 rounded-xl">
-                            <span className="text-xs text-teal-100">Total Orders</span>
-                            <p className="text-xl font-bold">{orderHistory.length}</p>
-                          </div>
-                        </div>
-                      </div>
-                      {/* Message Input */}
-                      <div className="bg-white p-6 rounded-[2rem] shadow-sm border border-gray-100">
-                        <label className="block text-sm font-bold text-gray-700 mb-2 flex items-center gap-2">
-                          <Send size={16} className="text-teal-500" /> Compose SMS
-                        </label>
-                        <textarea
-                          value={bulkSmsMessage}
-                          onChange={(e) => setBulkSmsMessage(e.target.value)}
-                          placeholder="Write your SMS message here..."
-                          className="w-full border border-gray-200 rounded-2xl p-4 text-sm focus:ring-2 focus:ring-teal-500 focus:border-teal-500 outline-none resize-none min-h-[120px] bg-gray-50/50"
-                        />
-                        <div className="flex items-center justify-between mt-3">
-                          <span className="text-xs text-gray-400">{bulkSmsMessage.length} characters</span>
-                          <button
-                            onClick={handleSendBulkSms}
-                            disabled={isSendingBulkSms || bulkSmsSelectedPhones.size === 0 || !bulkSmsMessage.trim()}
-                            className={`px-6 py-3 rounded-2xl text-sm font-bold transition-all flex items-center gap-2 ${
-                              isSendingBulkSms || bulkSmsSelectedPhones.size === 0 || !bulkSmsMessage.trim()
-                                ? "bg-gray-200 text-gray-400 cursor-not-allowed"
-                                : "bg-teal-500 text-white hover:bg-teal-600 shadow-lg hover:shadow-xl active:scale-95"
-                            }`}
-                          >
-                            {isSendingBulkSms ? (
-                              <>
-                                <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                                Sending SMS...
-                              </>
-                            ) : (
-                              <>
-                                <Send size={16} />
-                                Send SMS to {bulkSmsSelectedPhones.size} Numbers
-                              </>
-                            )}
-                          </button>
-                        </div>
-                      </div>
-                      {/* Live Progress Bar */}
-                      {bulkSmsProgress && (
-                        <div className="bg-teal-50 border border-teal-200 p-5 rounded-2xl">
-                          <div className="flex items-center justify-between mb-3">
-                            <div className="flex items-center gap-2">
-                              <div className="w-4 h-4 border-2 border-teal-400/40 border-t-teal-500 rounded-full animate-spin" />
-                              <span className="text-sm font-bold text-teal-700">
-                                SMS Sending... Batch {bulkSmsProgress.batchNum}/{bulkSmsProgress.totalBatches}
-                              </span>
-                            </div>
-                            <span className="text-xs font-bold text-teal-600 bg-white px-3 py-1 rounded-full border border-teal-200">
-                              {Math.round((bulkSmsProgress.sent / (bulkSmsProgress.total || 1)) * 100)}%
-                            </span>
-                          </div>
-                          <div className="w-full bg-teal-100 rounded-full h-3 mb-3 overflow-hidden">
-                            <div
-                              className="bg-gradient-to-r from-teal-400 to-emerald-500 h-3 rounded-full transition-all duration-700 ease-out"
-                              style={{ width: `${Math.round((bulkSmsProgress.sent / (bulkSmsProgress.total || 1)) * 100)}%` }}
-                            />
-                          </div>
-                          <div className="flex gap-6 text-xs">
-                            <span className="text-teal-700 font-bold">Sent: {bulkSmsProgress.sent}</span>
-                            {bulkSmsProgress.failed > 0 && <span className="text-red-500 font-bold">  Failed: {bulkSmsProgress.failed}</span>}
-                            <span className="text-gray-500">Total: {bulkSmsProgress.total}</span>
-                            <span className="text-gray-400">Remaining: {bulkSmsProgress.total - bulkSmsProgress.sent - bulkSmsProgress.failed}</span>
-                          </div>
-                        </div>
-                      )}
-                      {/* Result Summary */}
-                      {bulkSmsResult && (
-                        <div className={`p-5 rounded-2xl border ${bulkSmsResult.failCount === 0 ? "bg-green-50 border-green-200" : "bg-yellow-50 border-yellow-200"}`}>
-                          <div className="flex items-center gap-3 mb-2">
-                            {bulkSmsResult.failCount === 0 ? (
-                              <CheckCircle2 size={24} className="text-green-500" />
-                            ) : (
-                              <AlertCircle size={24} className="text-yellow-500" />
-                            )}
-                            <h4 className="font-bold text-gray-800">SMS Sending Results</h4>
-                          </div>
-                          <div className="flex gap-6 text-sm">
-                            <span className="text-green-600 font-bold"> Success: {bulkSmsResult.successCount}</span>
-                            <span className="text-red-500 font-bold">  Failed: {bulkSmsResult.failCount}</span>
-                            <span className="text-gray-500">Total: {bulkSmsResult.total}</span>
-                          </div>
-                        </div>
-                      )}
-                      {/* Phone Numbers List */}
-                      <div className="bg-white p-6 rounded-[2rem] shadow-sm border border-gray-100">
-                        {/* Search & Controls */}
-                        <div className="flex flex-col md:flex-row items-start md:items-center gap-3 mb-5">
-                          <div className="relative flex-1 w-full">
-                            <Search size={16} className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-300" />
-                            <input
-                              type="text"
-                              placeholder="Search by Phone Number..."
-                              value={bulkSmsSearch}
-                              onChange={(e) => { setBulkSmsSearch(e.target.value); setBulkSmsPage(0); }}
-                              className="w-full pl-10 pr-4 py-3 border border-gray-200 rounded-2xl text-sm focus:ring-2 focus:ring-teal-500 focus:border-teal-500 outline-none bg-gray-50/50"
-                            />
-                          </div>
-                          <div className="flex gap-2 flex-wrap">
-                            <button
-                              onClick={() => {
-                                const filtered = allOrderPhones.filter(p => !bulkSmsSearch || p.includes(bulkSmsSearch));
-                                const pagePhones = filtered.slice(bulkSmsPage * BULK_SMS_PAGE_SIZE, (bulkSmsPage + 1) * BULK_SMS_PAGE_SIZE);
-                                const newSet = new Set(bulkSmsSelectedPhones);
-                                pagePhones.forEach(p => newSet.add(p));
-                                setBulkSmsSelectedPhones(newSet);
-                              }}
-                              className="px-4 py-2.5 bg-teal-50 text-teal-700 border border-teal-200 rounded-xl text-xs font-bold hover:bg-teal-100 transition-colors whitespace-nowrap"
-                            >
-                              <Check size={14} className="inline mr-1" /> Select This Page
-                            </button>
-                            <button
-                              onClick={() => {
-                                const filtered = allOrderPhones.filter(p => !bulkSmsSearch || p.includes(bulkSmsSearch));
-                                const pagePhones = filtered.slice(bulkSmsPage * BULK_SMS_PAGE_SIZE, (bulkSmsPage + 1) * BULK_SMS_PAGE_SIZE);
-                                const newSet = new Set(bulkSmsSelectedPhones);
-                                pagePhones.forEach(p => newSet.delete(p));
-                                setBulkSmsSelectedPhones(newSet);
-                              }}
-                              className="px-4 py-2.5 bg-red-50 text-red-600 border border-red-200 rounded-xl text-xs font-bold hover:bg-red-100 transition-colors whitespace-nowrap"
-                            >
-                              <X size={14} className="inline mr-1" /> Deselect Page
-                            </button>
-                            <button
-                              onClick={() => {
-                                const filtered = allOrderPhones.filter(p => !bulkSmsSearch || p.includes(bulkSmsSearch));
-                                const newSet = new Set(bulkSmsSelectedPhones);
-                                filtered.forEach(p => newSet.add(p));
-                                setBulkSmsSelectedPhones(newSet);
-                              }}
-                              className="px-4 py-2.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl text-xs font-bold hover:bg-emerald-100 transition-colors whitespace-nowrap"
-                            >
-                              Select All ({allOrderPhones.filter(p => !bulkSmsSearch || p.includes(bulkSmsSearch)).length})
-                            </button>
-                            <button
-                              onClick={() => setBulkSmsSelectedPhones(new Set())}
-                              className="px-4 py-2.5 bg-gray-50 text-gray-600 border border-gray-200 rounded-xl text-xs font-bold hover:bg-gray-100 transition-colors whitespace-nowrap"
-                            >
-                              Reset Selection
-                            </button>
-                          </div>
-                        </div>
-                        {/* Phone Numbers Grid */}
-                        {(() => {
-                          const filtered = allOrderPhones.filter(p => !bulkSmsSearch || p.includes(bulkSmsSearch));
-                          const totalPages = Math.ceil(filtered.length / BULK_SMS_PAGE_SIZE);
-                          const pagePhones = filtered.slice(bulkSmsPage * BULK_SMS_PAGE_SIZE, (bulkSmsPage + 1) * BULK_SMS_PAGE_SIZE);
-                          const pageSelectedCount = pagePhones.filter(p => bulkSmsSelectedPhones.has(p)).length;
-                          return (
-                            <>
-                              <div className="flex items-center justify-between mb-3 px-1">
-                                <span className="text-xs text-gray-400">
-                                 Page {bulkSmsPage + 1}/{totalPages || 1} | On this page: {pagePhones.length} items | Selected: <span className="text-teal-600 font-bold">{pageSelectedCount}</span>
-                                </span>
-                                <span className="text-xs font-bold text-teal-600 bg-teal-50 px-3 py-1 rounded-full">
-                                   Total: {filtered.length}
-                                </span>
+                          <div className="grid grid-cols-3 gap-2 md:w-auto">
+                            {[
+                              ["মোট নম্বর", allOrderPhones.length],
+                              ["বাছাই করা", bulkSmsSelectedPhones.size],
+                              ["মোট অর্ডার", orderHistory.length],
+                            ].map(([label, value]) => (
+                              <div key={String(label)} className="bg-white border border-gray-200 rounded-xl px-4 py-2.5 min-w-[110px]">
+                                <div className="text-[11px] font-bold text-gray-500">{label}</div>
+                                <div className="text-xl font-extrabold text-gray-900 price-num">{value as number}</div>
                               </div>
-                              {pagePhones.length > 0 ? (
-                                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-5 gap-2 mb-5">
-                                  {pagePhones.map((phone, idx) => {
-                                    const isSelected = bulkSmsSelectedPhones.has(phone);
-                                    return (
-                                      <button
-                                        key={phone}
-                                        onClick={() => {
-                                          const newSet = new Set(bulkSmsSelectedPhones);
-                                          if (isSelected) {
-                                            newSet.delete(phone);
-                                          } else {
-                                            newSet.add(phone);
-                                          }
-                                          setBulkSmsSelectedPhones(newSet);
-                                        }}
-                                        className={`relative p-3 rounded-xl border-2 text-xs font-mono font-bold transition-all duration-200 text-left ${
-                                          isSelected
-                                            ? "bg-teal-50 border-teal-400 text-teal-800 shadow-sm ring-1 ring-teal-200"
-                                            : "bg-white border-gray-100 text-gray-600 hover:border-teal-200 hover:bg-teal-50/30"
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 xl:grid-cols-[380px_1fr] gap-5 items-start">
+                          {/* Compose: stays in view on computers while picking numbers */}
+                          <div className="bg-white border border-gray-200 rounded-2xl p-4 md:p-5 space-y-3 xl:sticky xl:top-0">
+                            <label htmlFor="bulk-sms-text" className="text-sm font-bold text-gray-900 flex items-center gap-2">
+                              <Send size={15} /> মেসেজ লিখুন
+                            </label>
+                            <textarea
+                              id="bulk-sms-text"
+                              value={bulkSmsMessage}
+                              onChange={(e) => setBulkSmsMessage(e.target.value)}
+                              placeholder="যেমন: ঈদ অফার! সব পণ্যে ১০% ছাড়, আজই অর্ডার করুন ishopbd.com"
+                              className="w-full border border-gray-200 rounded-xl p-3 text-sm outline-none focus:ring-2 focus:ring-gray-300 resize-none min-h-[150px]"
+                            />
+                            <div className="flex items-center justify-between text-xs text-gray-500">
+                              <span>{len} অক্ষর{smsParts > 0 ? ` · ${smsParts}টি SMS প্রতি নম্বরে` : ""}</span>
+                              {smsParts > 0 && bulkSmsSelectedPhones.size > 0 && (
+                                <span className="font-bold text-gray-700">মোট {smsParts * bulkSmsSelectedPhones.size} SMS</span>
+                              )}
+                            </div>
+                            <button
+                              onClick={handleSendBulkSms}
+                              disabled={!canSend}
+                              className="w-full h-11 rounded-xl text-sm font-bold flex items-center justify-center gap-2 bg-primary text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                            >
+                              {isSendingBulkSms ? (
+                                <>
+                                  <Loader2 size={16} className="animate-spin" /> পাঠানো হচ্ছে…
+                                </>
+                              ) : (
+                                <>
+                                  <Send size={16} /> {bulkSmsSelectedPhones.size} নম্বরে পাঠান
+                                </>
+                              )}
+                            </button>
+                            {bulkSmsSelectedPhones.size === 0 && (
+                              <p className="text-[11px] text-gray-400 text-center">পাশের তালিকা থেকে নম্বর বাছাই করুন</p>
+                            )}
+
+                            {/* Live progress */}
+                            {bulkSmsProgress && (
+                              <div className="border border-gray-200 rounded-xl p-3 space-y-2">
+                                <div className="flex items-center justify-between text-xs font-bold text-gray-700">
+                                  <span className="flex items-center gap-1.5">
+                                    <Loader2 size={13} className="animate-spin" /> ব্যাচ {bulkSmsProgress.batchNum}/{bulkSmsProgress.totalBatches}
+                                  </span>
+                                  <span>{Math.round((bulkSmsProgress.sent / (bulkSmsProgress.total || 1)) * 100)}%</span>
+                                </div>
+                                <div className="w-full bg-gray-100 rounded-full h-2 overflow-hidden">
+                                  <div
+                                    className="tone-confirmed tone-dot h-2 rounded-full transition-all duration-700 ease-out"
+                                    style={{ width: `${Math.round((bulkSmsProgress.sent / (bulkSmsProgress.total || 1)) * 100)}%` }}
+                                  />
+                                </div>
+                                <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-gray-500">
+                                  <span>পাঠানো {bulkSmsProgress.sent}</span>
+                                  {bulkSmsProgress.failed > 0 && <span className="text-red-500 font-bold">ব্যর্থ {bulkSmsProgress.failed}</span>}
+                                  <span>বাকি {bulkSmsProgress.total - bulkSmsProgress.sent - bulkSmsProgress.failed}</span>
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Result */}
+                            {bulkSmsResult && (
+                              <div className={`${bulkSmsResult.failCount === 0 ? "tone-confirmed" : "tone-returned"} tone-chip p-3 text-xs font-bold space-y-1`}>
+                                <div className="flex items-center gap-1.5">
+                                  {bulkSmsResult.failCount === 0 ? <CheckCircle2 size={15} /> : <AlertCircle size={15} />}
+                                  SMS পাঠানো শেষ
+                                </div>
+                                <div className="flex gap-4">
+                                  <span>সফল {bulkSmsResult.successCount}</span>
+                                  <span>ব্যর্থ {bulkSmsResult.failCount}</span>
+                                  <span>মোট {bulkSmsResult.total}</span>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Numbers */}
+                          <div className="bg-white border border-gray-200 rounded-2xl p-4 md:p-5">
+                            <div className="flex flex-col lg:flex-row lg:items-center gap-2.5 mb-4">
+                              <div className="relative flex-1">
+                                <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                                <input
+                                  type="search"
+                                  placeholder="ফোন নম্বর দিয়ে খুঁজুন"
+                                  aria-label="ফোন নম্বর খুঁজুন"
+                                  value={bulkSmsSearch}
+                                  onChange={(e) => { setBulkSmsSearch(e.target.value); setBulkSmsPage(0); }}
+                                  className="w-full h-10 pl-9 pr-3 border border-gray-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-gray-300"
+                                />
+                              </div>
+                              <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
+                                <button type="button" onClick={() => setPageSelection(true)} className={ghostBtn}>
+                                  <Check size={14} /> এই পেজ
+                                </button>
+                                <button type="button" onClick={() => setPageSelection(false)} className={ghostBtn}>
+                                  <X size={14} /> পেজ বাদ
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const next = new Set(bulkSmsSelectedPhones);
+                                    filtered.forEach((p: string) => next.add(p));
+                                    setBulkSmsSelectedPhones(next);
+                                  }}
+                                  className={ghostBtn}
+                                >
+                                  সব ({filtered.length})
+                                </button>
+                                <button type="button" onClick={() => setBulkSmsSelectedPhones(new Set())} className={ghostBtn}>
+                                  <RotateCcw size={13} /> রিসেট
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-between mb-3 text-xs text-gray-500">
+                              <span>
+                                পেজ {bulkSmsPage + 1}/{totalPages || 1} · এই পেজে বাছাই <b className="text-gray-900">{pageSelectedCount}</b>/{pagePhones.length}
+                              </span>
+                              <span className="font-bold text-gray-700">মোট {filtered.length}</span>
+                            </div>
+
+                            {pagePhones.length > 0 ? (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-2 mb-4">
+                                {pagePhones.map((phone: string, idx: number) => {
+                                  const isSelected = bulkSmsSelectedPhones.has(phone);
+                                  return (
+                                    <div
+                                      key={phone}
+                                      role="checkbox"
+                                      aria-checked={isSelected}
+                                      tabIndex={0}
+                                      onClick={() => {
+                                        const next = new Set(bulkSmsSelectedPhones);
+                                        if (isSelected) next.delete(phone);
+                                        else next.add(phone);
+                                        setBulkSmsSelectedPhones(next);
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === " " || e.key === "Enter") {
+                                          e.preventDefault();
+                                          (e.currentTarget as HTMLElement).click();
+                                        }
+                                      }}
+                                      className={`flex items-center gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
+                                        isSelected ? "tone-confirmed tone-chip" : "border-gray-200 hover:bg-gray-50"
+                                      }`}
+                                    >
+                                      <span
+                                        className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
+                                          isSelected ? "tone-confirmed tone-dot border-transparent" : "border-gray-300"
                                         }`}
                                       >
-                                        <div className="flex items-center gap-2 w-full pr-10">
-                                          <div className={`w-4 h-4 rounded-md border-2 flex items-center justify-center flex-shrink-0 transition-all ${
-                                            isSelected ? "bg-teal-500 border-teal-500" : "border-gray-300 bg-white"
-                                          }`}>
-                                            {isSelected && <Check size={10} className="text-white" />}
-                                          </div>
-                                          <div className="flex flex-col truncate items-start">
-                                            <span className="truncate">{phone}</span>
-                                            <span className="text-[10px] text-gray-500 font-normal truncate mt-0.5">
-                                              {orderHistory.find((o: any) => o.customerPhone === phone)?.customerName || 'Unknown Customer'}
-                                            </span>
-                                          </div>
-                                        </div>
-                                        <div className="text-[9px] text-gray-400 mt-2 pl-6">#{bulkSmsPage * BULK_SMS_PAGE_SIZE + idx + 1}</div>
-                                        <a 
-                                          href={`tel:${phone}`}
-                                          onClick={(e) => e.stopPropagation()}
-                                          className="absolute right-2 top-1/2 -translate-y-1/2 p-2 bg-green-50 text-green-600 rounded-full hover:bg-green-100 hover:scale-110 active:scale-95 transition-all shadow-sm border border-green-100"
-                                          title="Action"
-                                        >
-                                          <Phone size={14} />
-                                        </a>
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              ) : (
-                                <div className="text-center py-12">
-                                  <Phone size={48} className="mx-auto mb-4 text-gray-200" />
-                                  <p className="text-gray-400 font-bold text-sm">
-                                    {bulkSmsSearch ? "No phone number found" : "No numbers found from orders"}
-                                  </p>
-                                </div>
-                              )}
-                              {/* Pagination */}
-                              {totalPages > 1 && (
-                                <div className="flex items-center justify-center gap-3 pt-4 border-t border-gray-100">
-                                  <button
-                                    onClick={() => setBulkSmsPage(Math.max(0, bulkSmsPage - 1))}
-                                    disabled={bulkSmsPage === 0}
-                                    className={`px-5 py-2.5 rounded-xl text-sm font-bold transition-all flex items-center gap-2 ${
-                                      bulkSmsPage === 0
-                                        ? "bg-gray-100 text-gray-300 cursor-not-allowed"
-                                        : "bg-teal-50 text-teal-700 border border-teal-200 hover:bg-teal-100 active:scale-95"
-                                    }`}
-                                  >
-                                    <ChevronLeft size={16} /> Previous
-                                  </button>
-                                  <div className="flex items-center gap-1">
-                                    {Array.from({ length: Math.min(totalPages, 7) }, (_, i) => {
-                                      let pageNum: number;
-                                      if (totalPages <= 7) {
-                                        pageNum = i;
-                                      } else if (bulkSmsPage < 3) {
-                                        pageNum = i;
-                                      } else if (bulkSmsPage > totalPages - 4) {
-                                        pageNum = totalPages - 7 + i;
-                                      } else {
-                                        pageNum = bulkSmsPage - 3 + i;
-                                      }
-                                      return (
-                                        <button
-                                          key={pageNum}
-                                          onClick={() => setBulkSmsPage(pageNum)}
-                                          className={`w-9 h-9 rounded-xl text-xs font-bold transition-all ${
-                                            bulkSmsPage === pageNum
-                                              ? "bg-teal-500 text-white shadow-md"
-                                              : "bg-gray-50 text-gray-500 hover:bg-teal-50"
-                                          }`}
-                                        >
-                                          {pageNum + 1}
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                  <button
-                                    onClick={() => setBulkSmsPage(Math.min(totalPages - 1, bulkSmsPage + 1))}
-                                    disabled={bulkSmsPage >= totalPages - 1}
-                                    className={`px-5 py-2.5 rounded-xl text-sm font-bold transition-all flex items-center gap-2 ${
-                                      bulkSmsPage >= totalPages - 1
-                                        ? "bg-gray-100 text-gray-300 cursor-not-allowed"
-                                        : "bg-teal-50 text-teal-700 border border-teal-200 hover:bg-teal-100 active:scale-95"
-                                    }`}
-                                  >
-                                      Next <ChevronRight size={16} />
-                                  </button>
-                                </div>
-                              )}
-                            </>
-                          );
-                        })()}
+                                        {isSelected && <Check size={12} style={{ color: "var(--admin-surface, #ffffff)" }} />}
+                                      </span>
+                                      <span className="min-w-0 flex-1">
+                                        <span className="block text-sm font-bold text-gray-900 price-num truncate">{phone}</span>
+                                        <span className="block text-[11px] text-gray-500 truncate">
+                                          {nameByPhone.get(phone) || "নাম নেই"} · #{bulkSmsPage * BULK_SMS_PAGE_SIZE + idx + 1}
+                                        </span>
+                                      </span>
+                                      <a
+                                        href={`tel:${phone}`}
+                                        onClick={(e) => e.stopPropagation()}
+                                        className="w-8 h-8 shrink-0 rounded-lg bg-gray-100 text-gray-700 flex items-center justify-center hover:text-gray-900"
+                                        title="কল করুন"
+                                        aria-label={`${phone} নম্বরে কল`}
+                                      >
+                                        <Phone size={14} />
+                                      </a>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <div className="text-center py-12">
+                                <Phone size={36} className="mx-auto mb-3 text-gray-300" />
+                                <p className="text-gray-500 font-bold text-sm">
+                                  {bulkSmsSearch ? "এই নম্বর পাওয়া যায়নি" : "অর্ডার থেকে কোনো নম্বর পাওয়া যায়নি"}
+                                </p>
+                              </div>
+                            )}
+
+                            {totalPages > 1 && (
+                              <div className="flex items-center justify-center gap-2 pt-4 border-t border-gray-200">
+                                <button
+                                  type="button"
+                                  onClick={() => setBulkSmsPage(Math.max(0, bulkSmsPage - 1))}
+                                  disabled={bulkSmsPage === 0}
+                                  aria-label="আগের পেজ"
+                                  className={`${ghostBtn} disabled:opacity-40`}
+                                >
+                                  <ChevronLeft size={15} />
+                                </button>
+                                {Array.from({ length: Math.min(totalPages, 7) }, (_, i) => {
+                                  let pageNum: number;
+                                  if (totalPages <= 7 || bulkSmsPage < 3) pageNum = i;
+                                  else if (bulkSmsPage > totalPages - 4) pageNum = totalPages - 7 + i;
+                                  else pageNum = bulkSmsPage - 3 + i;
+                                  return (
+                                    <button
+                                      type="button"
+                                      key={pageNum}
+                                      onClick={() => setBulkSmsPage(pageNum)}
+                                      aria-current={bulkSmsPage === pageNum ? "page" : undefined}
+                                      className={`w-9 h-9 rounded-lg text-xs font-bold cursor-pointer ${
+                                        bulkSmsPage === pageNum ? "bg-primary text-white" : "bg-gray-100 text-gray-600 hover:bg-gray-200"
+                                      }`}
+                                    >
+                                      {pageNum + 1}
+                                    </button>
+                                  );
+                                })}
+                                <button
+                                  type="button"
+                                  onClick={() => setBulkSmsPage(Math.min(totalPages - 1, bulkSmsPage + 1))}
+                                  disabled={bulkSmsPage >= totalPages - 1}
+                                  aria-label="পরের পেজ"
+                                  className={`${ghostBtn} disabled:opacity-40`}
+                                >
+                                  <ChevronRight size={15} />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
                 {adminTab === "profit_analysis" && isMasterAdmin && (
                   <ProfitAnalysis orderHistory={orderHistory} products={products} expenses={expenses} />
                 )}
@@ -1869,7 +1888,7 @@ export default function AdminPanel(props: AdminPanelProps) {
                                  />
                                  <p className="text-[11px] text-gray-400 mt-2 flex flex-wrap items-center gap-1.5">
                                    <span>Webhook Callback URL:</span>
-                                   <code className="bg-gray-100 text-gray-700 px-2 py-0.5 rounded font-mono select-all">
+                                   <code className="bg-gray-100 text-gray-700 px-2 py-0.5 rounded font-mono select-all break-all">
                                      https://ishopbd.com/api/courier/webhook/steadfast
                                    </code>
                                  </p>
