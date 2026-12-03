@@ -8,8 +8,8 @@ import { db } from '../../lib/firebase';
 import { formatEnglishDateTime, getProductPath } from '../../utils/helpers';
 import { normalizeBdPhone } from '../../utils/courierDisplay';
 import IncompleteOrderModal, { CompleteIncompleteOrderPayload } from './IncompleteOrderModal';
-import { ARCHIVE_REASON_LABEL, archiveIncomplete, cameBackAfterArchive, isIncompleteArchived, toMs } from '../../utils/incompleteArchive';
-import { ArchiveDialog, CustomerHistoryDialog, NoteDialog, NotePreview, RecordActions } from './IncompleteOrderTools';
+import { ARCHIVE_REASON_LABEL, cameBackAfterArchive, deleteIncomplete, isIncompleteArchived, orderPlacedAfterDraft, toMs } from '../../utils/incompleteArchive';
+import { ArchiveDialog, CustomerHistoryDialog, NoteDialog, NotePreview, RecordActions, deleteIncompleteWithConfirm } from './IncompleteOrderTools';
 
 export function buildCartReminderMessage(order: any, products: any[] = []): string {
   const firstItem = order?.items?.[0];
@@ -171,42 +171,28 @@ export default function AdminIncompleteOrdersTab({
     );
     if (!hasRealPhone) return false;
     if (isIncompleteArchived(inc)) return false;
-
-    const status = getIncompleteCustomerOrderStatus(inc, orderHistory);
-    return !status?.isSameProduct;
+    // Customer has ordered since: the draft is being deleted
+    return !orderPlacedAfterDraft(inc, orderHistory);
   });
 
-  // Phoneless junk is removed; records of customers who already ordered go to the archive
-  const archivingRef = React.useRef<Set<string>>(new Set());
+  // Deleted for good: phoneless junk, drafts of customers who have ordered since (any product),
+  // and the old "ordered" archive entries. So no reminder can ever go out for them.
+  const deletingRef = React.useRef<Set<string>>(new Set());
   React.useEffect(() => {
-    const junkOrAlreadyOrdered = incompleteOrders.filter(inc => {
+    const toDelete = [...incompleteOrders, ...(archivedList || [])].filter((inc) => {
+      if (!inc?.id || deletingRef.current.has(inc.id)) return false;
       const rawPhone = (inc.phone || inc.customerPhone || '').trim();
       const cleanDigits = normalizeBdPhone(rawPhone);
-      const hasRealPhone = Boolean(
-        rawPhone &&
-        !rawPhone.includes('কার্টে') &&
-        !rawPhone.includes('Cart') &&
-        cleanDigits.length >= 6
-      );
+      const hasRealPhone = Boolean(rawPhone && !rawPhone.includes('কার্টে') && !rawPhone.includes('Cart') && cleanDigits.length >= 6);
       if (!hasRealPhone) return true;
-
-      const status = getIncompleteCustomerOrderStatus(inc, orderHistory);
-      return Boolean(status && status.isSameProduct);
+      if (inc.archived === true && inc.archiveReason === 'ordered') return true;
+      return Boolean(orderPlacedAfterDraft(inc, orderHistory));
     });
-
-    junkOrAlreadyOrdered.forEach((inc) => {
-      const rawPhone = (inc.phone || inc.customerPhone || '').trim();
-      if (normalizeBdPhone(rawPhone).length < 6 || rawPhone.includes('কার্টে') || rawPhone.includes('Cart')) {
-        // No phone number: nothing about the customer to keep
-        deleteDoc(doc(db, 'incomplete_orders', inc.id)).catch(() => {});
-      } else if (!isIncompleteArchived(inc) && !archivingRef.current.has(inc.id)) {
-        // Already ordered: keep the record in the archive for the customer's history
-        archivingRef.current.add(inc.id);
-        const st = getIncompleteCustomerOrderStatus(inc, orderHistory);
-        archiveIncomplete(inc.id, 'ordered', { convertedOrderId: st?.matchedOrder?.id }).catch(() => archivingRef.current.delete(inc.id));
-      }
+    toDelete.forEach((inc) => {
+      deletingRef.current.add(inc.id);
+      deleteIncomplete(inc.id).catch(() => deletingRef.current.delete(inc.id));
     });
-  }, [incompleteOrders, orderHistory]);
+  }, [incompleteOrders, archivedList, orderHistory]);
 
   return (
     <div className="space-y-6">
@@ -471,6 +457,7 @@ export default function AdminIncompleteOrdersTab({
                         onNote={() => setNoteFor(order)}
                         onHistory={() => setHistoryFor(order)}
                         onArchive={() => setArchiveFor(order)}
+                        onDelete={() => deleteIncompleteWithConfirm(order)}
                       />
                       <span className="flex-1" />
                       {hasRealPhone && (
@@ -601,6 +588,7 @@ export default function AdminIncompleteOrdersTab({
                                 onNote={() => setNoteFor(order)}
                                 onHistory={() => setHistoryFor(order)}
                                 onArchive={() => setArchiveFor(order)}
+                                onDelete={() => deleteIncompleteWithConfirm(order)}
                               />
                             </div>
                           </div>

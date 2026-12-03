@@ -1,6 +1,9 @@
 import React from 'react';
 import { Headset, ShieldCheck, Truck, UserRound } from 'lucide-react';
 import { Button, Field, OptionChip, OptionGroup, fieldClass } from './ui/ds';
+import { typingBdPhone } from '../utils/bdPhone';
+import FreeDeliveryPartnerOffer from './FreeDeliveryPartnerOffer';
+import { findFreeDeliveryPair } from '../utils/freeDeliveryPartners';
 import { couponApplies, couponDeliveryCharge, couponDiscount, couponLabel, currentCoupon } from '../utils/coupons';
 
 /** Coupon controls handed down from the shop (shared with the cart checkout). */
@@ -14,13 +17,16 @@ export interface InlineCouponControls {
   remove: () => void;
 }
 
+/** Free-delivery partner products added in this form (product page / landing page). */
+export interface PartnerControls {
+  lines: { product: any; quantity?: number; color?: string; size?: string }[];
+  add: (product: any, color?: string, size?: string) => void;
+  remove: (productId: string) => void;
+}
+
 /** Turns Bengali digits and +880 numbers into a plain 01XXXXXXXXX number. */
 export function normalizeTypedPhone(raw: string): string {
-  const bnDigits = '০১২৩৪৫৬৭৮৯';
-  let text = String(raw || '').replace(/[০-৯]/g, (d) => String(bnDigits.indexOf(d)));
-  const digits = text.replace(/\D/g, '');
-  if (digits.startsWith('880')) return digits.length >= 13 ? '0' + digits.slice(3, 13) : digits;
-  return digits.slice(0, 11);
+  return typingBdPhone(raw);
 }
 
 type Area = 'inside' | 'outside';
@@ -47,13 +53,14 @@ interface Props {
   wholesaleMismatch: boolean;
   onSupportClick?: () => void;
   coupon?: InlineCouponControls;
+  partner?: PartnerControls;
 }
 
 export default function MobileInlineOrderForm(props: Props) {
   const {
     product, qty, color, size, getProductPrice, getDeliveryCharge,
     name, setName, phone, setPhone, address, setAddress, area, setArea,
-    savedProfiles, selectSavedProfile, onSubmit, isProcessing, wholesaleMismatch, onSupportClick, coupon,
+    savedProfiles, selectSavedProfile, onSubmit, isProcessing, wholesaleMismatch, onSupportClick, coupon, partner,
   } = props;
 
   const [areaChosen, setAreaChosen] = React.useState(false);
@@ -73,12 +80,17 @@ export default function MobileInlineOrderForm(props: Props) {
   const money = (n: number) => `৳${Math.round(n).toLocaleString('en-IN')}`;
   const quantity = Math.max(1, Number(qty) || 1);
   const unitPrice = Number(getProductPrice(product, quantity)) || 0;
-  const subtotal = unitPrice * quantity;
+  const partnerLines = (partner?.lines || []).filter((l) => l?.product && l.product.id !== product?.id);
+  const allLines = [{ product, quantity, color, size }, ...partnerLines];
+  const partnerSubtotal = partnerLines.reduce((s, l) => s + (Number(getProductPrice(l.product, l.quantity || 1)) || 0) * (l.quantity || 1), 0);
+  const subtotal = unitPrice * quantity + partnerSubtotal;
+  const unitCount = quantity + partnerLines.reduce((s, l) => s + (l.quantity || 1), 0);
+  const pairFree = Boolean(findFreeDeliveryPair(allLines));
   const liveCoupon = coupon ? currentCoupon(coupon.coupons, coupon.applied) : null;
   const couponLine = [{ product, quantity }];
   // Delivery after the coupon (free delivery or a set charge), so the area buttons show it too
   const chargeFor = (a: Area) =>
-    couponDeliveryCharge(Number(getDeliveryCharge([{ product, quantity, color, size }], a, null)) || 0, liveCoupon, couponLine);
+    couponDeliveryCharge(Number(getDeliveryCharge(allLines, a, null)) || 0, liveCoupon, couponLine);
   const insideCharge = chargeFor('inside');
   const outsideCharge = chargeFor('outside');
   const delivery = areaChosen ? (area === 'inside' ? insideCharge : outsideCharge) : null;
@@ -127,6 +139,16 @@ export default function MobileInlineOrderForm(props: Props) {
       </header>
 
       <form onSubmit={handleSubmit} noValidate autoComplete="on" className="pt-4 flex flex-col gap-4">
+        {partner && (
+          <FreeDeliveryPartnerOffer
+            lines={allLines}
+            added={partnerLines}
+            onAdd={partner.add}
+            onRemove={partner.remove}
+            getPrice={(p) => Number(getProductPrice(p, 1)) || 0}
+          />
+        )}
+
         {otherProfiles.length > 0 && (
           <div className="flex flex-wrap gap-2">
             {otherProfiles.map((p) => (
@@ -249,13 +271,13 @@ export default function MobileInlineOrderForm(props: Props) {
 
         <dl className="rounded-xl bg-gray-50 px-3.5 py-3 text-[14px]">
           <div className="flex justify-between text-gray-600">
-            <dt>পণ্যের দাম{quantity > 1 ? ` (${quantity}টি)` : ''}</dt>
+            <dt>পণ্যের দাম{unitCount > 1 ? ` (${unitCount}টি)` : ''}</dt>
             <dd className="font-semibold text-gray-900">{money(subtotal)}</dd>
           </div>
           <div className="mt-1.5 flex justify-between text-gray-600">
             <dt>ডেলিভারি চার্জ</dt>
             <dd className="font-semibold text-gray-900">
-              {delivery === null ? 'এরিয়া বাছুন' : delivery > 0 ? money(delivery) : 'ফ্রি'}
+              {pairFree ? 'ফ্রি ✅' : delivery === null ? 'এরিয়া বাছুন' : delivery > 0 ? money(delivery) : 'ফ্রি'}
             </dd>
           </div>
           {liveCoupon && (

@@ -144,7 +144,7 @@ AddCharset UTF-8 .html .css .js .json .xml .php .svg .webmanifest
 </FilesMatch>
 
 # Allow only the specific API and entry PHP files
-<FilesMatch "^(index|app|products|invalidate-product-cache|banners|invalidate-banner-cache|send-sms|send-bulk-sms|send-push|confirm-order|send-email|product-image|chat|ai-search|steadfast-bulk|steadfast-status|steadfast-fraud|verify-admin|test_dns|auth-proxy|ping|marketing|track-event|courier-sync|llms|merchant-feed)\.php$">
+<FilesMatch "^(index|app|products|invalidate-product-cache|banners|invalidate-banner-cache|send-sms|send-bulk-sms|send-push|confirm-order|send-email|product-image|embedded-image|chat|ai-search|steadfast-bulk|steadfast-status|steadfast-fraud|verify-admin|test_dns|auth-proxy|ping|marketing|track-event|courier-sync|llms|merchant-feed)\.php$">
   <IfModule mod_authz_core.c>
     Require all granted
   </IfModule>

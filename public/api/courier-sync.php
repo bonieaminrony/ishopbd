@@ -338,7 +338,53 @@ function courierExtractHubName($trackingMessage, $rawPayload = null) {
     return '';
 }
 
-function courierUpdateOrderFirestore($docId, $orderData, $service, $rawStatus, $source, $trackingMessage = '', $rawPayload = null) {
+/**
+ * Money figures a Steadfast status push carries for a finished parcel: what the rider collected
+ * (cod_amount) and Steadfast's real delivery charge (delivery_charge). Steadfast also keeps a 1%
+ * collection fee, worked out here until a payout or CSV gives the exact figure.
+ * Figures that came from an Excel/CSV upload are never overwritten.
+ */
+function courierMoneyFields($orderData, $body, $service) {
+    $raw = is_array($body) ? $body : [];
+    $c = is_array($raw['consignment'] ?? null) ? $raw['consignment'] : [];
+    $status = strtolower(trim((string)($raw['status'] ?? ($raw['delivery_status'] ?? ($c['status'] ?? '')))));
+    $outcome = '';
+    if (strpos($status, 'partial') === 0) $outcome = 'partial';
+    elseif (strpos($status, 'deliver') === 0) $outcome = 'delivered';
+    elseif (strpos($status, 'cancel') === 0 || strpos($status, 'return') !== false) $outcome = 'returned';
+    $codRaw = $raw['cod_amount'] ?? ($c['cod_amount'] ?? null);
+    $chargeRaw = $raw['delivery_charge'] ?? ($c['delivery_charge'] ?? null);
+    $hasCod = $codRaw !== null && $codRaw !== '' && is_numeric($codRaw);
+    $hasCharge = $chargeRaw !== null && $chargeRaw !== '' && is_numeric($chargeRaw);
+    if ($outcome === '' || (!$hasCod && !$hasCharge)) return [];
+
+    $existing = is_array($orderData['courierAccount'] ?? null) ? $orderData['courierAccount'] : [];
+    if (($existing['source'] ?? '') === 'csv') return [];
+    $acc = [
+        'courier' => stripos($service, 'pathao') !== false ? 'Pathao' : 'Steadfast',
+        'parcelStatus' => $outcome,
+        'source' => 'webhook',
+        'updatedAt' => gmdate('c'),
+    ];
+    $cid = $raw['consignment_id'] ?? ($c['consignment_id'] ?? '');
+    if ($cid !== '') $acc['consignmentId'] = (string)$cid;
+    if ($hasCod) {
+        $cod = (float)$codRaw;
+        // On a return, a small amount is what the customer paid the rider (often the delivery
+        // charge); the full order amount there is only what was due, not money collected
+        $due = (float)($orderData['codAmount'] ?? ($orderData['total'] ?? 0));
+        $acc['collected'] = ($outcome === 'returned' && $due > 0 && $cod >= $due - 1) ? 0 : $cod;
+    } elseif ($outcome === 'returned') {
+        $acc['collected'] = 0;
+    }
+    if ($hasCharge) $acc['charge'] = (float)$chargeRaw;
+    if (isset($acc['collected']) && $acc['courier'] === 'Steadfast' && !isset($existing['codFee'])) {
+        $acc['codFee'] = round($acc['collected'] * 0.01, 2);
+    }
+    return $acc;
+}
+
+function courierUpdateOrderFirestore($docId, $orderData, $service, $rawStatus, $source, $trackingMessage = '', $rawPayload = null, $moneyFields = []) {
     $eval = courierEvaluateTransition($orderData['status'] ?? 'pending', $rawStatus);
     $now = gmdate('c');
     $detailMsg = trim((string)$trackingMessage) !== '' ? trim((string)$trackingMessage) : $eval['reason'];
@@ -381,7 +427,17 @@ function courierUpdateOrderFirestore($docId, $orderData, $service, $rawStatus, $
             $fields['paymentMethod'] = firestoreEncodeValue('N/A');
         }
     }
-    $maskParams = implode('&', array_map(fn($k) => 'updateMask.fieldPaths=' . rawurlencode($k), array_keys($fields)));
+    $maskPaths = array_keys($fields);
+    // Courier money figures go inside courierAccount, keeping figures already there
+    if (!empty($moneyFields)) {
+        $accFields = [];
+        foreach ($moneyFields as $k => $v) {
+            $accFields[$k] = firestoreEncodeValue($v);
+            $maskPaths[] = 'courierAccount.' . $k;
+        }
+        $fields['courierAccount'] = ['mapValue' => ['fields' => $accFields]];
+    }
+    $maskParams = implode('&', array_map(fn($k) => 'updateMask.fieldPaths=' . rawurlencode($k), $maskPaths));
     $patchRes = courierFirestoreRequest('PATCH', 'orders/' . rawurlencode($docId) . '?' . $maskParams, ['fields' => $fields]);
     if ($patchRes['code'] < 200 || $patchRes['code'] >= 300) {
         throw new Exception('Failed to save courier status to Firestore (HTTP ' . $patchRes['code'] . ')');
@@ -422,7 +478,7 @@ if ($action === 'pathao-status' && $method === 'GET') {
     exit;
 }
 
-function courierFindOrderByField($fieldPath, $value) {
+function courierFindOrderByField($fieldPath, $value, $keepType = false) {
     $res = courierFirestoreRequest('POST', ':runQuery', [
         'structuredQuery' => [
             'from' => [['collectionId' => 'orders']],
@@ -430,7 +486,7 @@ function courierFindOrderByField($fieldPath, $value) {
                 'fieldFilter' => [
                     'field' => ['fieldPath' => $fieldPath],
                     'op' => 'EQUAL',
-                    'value' => firestoreEncodeValue((string)$value),
+                    'value' => firestoreEncodeValue($keepType ? $value : (string)$value),
                 ],
             ],
             'limit' => 1,
@@ -496,7 +552,8 @@ if ($action === 'webhook' && $method === 'POST') {
         echo json_encode(['success' => false, 'message' => 'Order not found']);
         exit;
     }
-    $result = courierUpdateOrderFirestore($matchedId, $orderData, 'Steadfast', (string)$status, 'COURIER_WEBHOOK', $trackingMsg, $body);
+    $money = courierMoneyFields($orderData, $body, 'Steadfast');
+    $result = courierUpdateOrderFirestore($matchedId, $orderData, 'Steadfast', (string)$status, 'COURIER_WEBHOOK', $trackingMsg, $body, $money);
     echo json_encode(['success' => true, 'result' => $result], JSON_UNESCAPED_UNICODE);
     exit;
 }
@@ -513,6 +570,183 @@ $isStaffSyncAction = in_array($action, ['sync-one', 'sync-all', 'pathao-status']
 if (!$isCronAuthorized && !marketingVerifyIsAdmin($isStaffSyncAction)) {
     http_response_code(401);
     echo json_encode(['success' => false, 'error' => 'Unauthorized access']);
+    exit;
+}
+
+// ---- Steadfast payouts -> orders --------------------------------------------------------------
+// POST ?action=sync-payouts : reads Steadfast's latest payouts (GET /payments, /payments/{id}),
+// marks every parcel in them as paid (courierAccount.paymentId / paidAt / payout and any charge
+// figures the payout lists) and keeps the payout list in admin_config/courier_payouts.
+function sfApiGet($keys, $path) {
+    $ch = curl_init('https://portal.packzy.com/api/v1/' . ltrim($path, '/'));
+    curl_setopt_array($ch, [
+        CURLOPT_HTTPHEADER => [
+            'Api-Key: ' . $keys['steadfastApiKey'],
+            'Secret-Key: ' . $keys['steadfastSecretKey'],
+            'Accept: application/json',
+        ],
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT => 15,
+    ]);
+    $r = curl_exec($ch);
+    $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+    return ['code' => $code, 'data' => json_decode($r ?: '', true)];
+}
+
+/** The list of parcels inside a payout answer, wherever Steadfast puts it. */
+function sfFindParcelList($data, $depth = 0) {
+    if (!is_array($data) || $depth > 4) return [];
+    $isList = array_keys($data) === range(0, count($data) - 1);
+    if ($isList && count($data) > 0 && is_array($data[0]) && (isset($data[0]['invoice']) || isset($data[0]['consignment_id']))) {
+        return $data;
+    }
+    foreach ($data as $v) {
+        if (is_array($v)) {
+            $found = sfFindParcelList($v, $depth + 1);
+            if (!empty($found)) return $found;
+        }
+    }
+    return [];
+}
+
+function sfNum($row, $names) {
+    foreach ($names as $n) {
+        if (isset($row[$n]) && $row[$n] !== '' && is_numeric($row[$n])) return (float)$row[$n];
+    }
+    return null;
+}
+
+if ($action === 'sync-payouts' && $method === 'POST') {
+    @set_time_limit(120);
+    $keys = courierLoadKeys();
+    if (empty($keys['steadfastApiKey']) || empty($keys['steadfastSecretKey'])) {
+        http_response_code(400);
+        echo json_encode(['success' => false, 'error' => 'Steadfast API key / secret সেট করা নেই'], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    $maxPages = max(1, min(10, (int)($_GET['pages'] ?? 3)));
+
+    $stored = [];
+    $storedRes = courierFirestoreRequest('GET', 'admin_config/courier_payouts');
+    if ($storedRes['code'] === 200 && isset($storedRes['data']['fields'])) {
+        $doc = firestoreDecodeValue(['mapValue' => ['fields' => $storedRes['data']['fields']]]);
+        foreach ((array)($doc['list'] ?? []) as $p) {
+            if (is_array($p) && !empty($p['paymentId'])) $stored[(string)$p['paymentId']] = $p;
+        }
+    }
+
+    $payouts = [];
+    for ($page = 1; $page <= $maxPages; $page++) {
+        $res = sfApiGet($keys, 'payments?page=' . $page);
+        if ($res['code'] !== 200 || !is_array($res['data'])) {
+            if ($page === 1) {
+                http_response_code(502);
+                echo json_encode(['success' => false, 'error' => 'Steadfast payments API উত্তর দেয়নি (HTTP ' . $res['code'] . ')'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            break;
+        }
+        $items = $res['data']['items'] ?? ($res['data']['data'] ?? ($res['data']['payments'] ?? []));
+        if (!is_array($items) || count($items) === 0) break;
+        foreach ($items as $it) if (is_array($it)) $payouts[] = $it;
+        if (count($items) < 10) break;
+    }
+
+    $report = ['payouts' => 0, 'newPayouts' => 0, 'parcels' => 0, 'matched' => 0, 'unmatched' => [], 'parcelFields' => []];
+    foreach ($payouts as $p) {
+        $pid = (string)($p['payment_id'] ?? ($p['id'] ?? ''));
+        if ($pid === '') continue;
+        $report['payouts']++;
+        $paidAt = (string)($p['paid_at'] ?? ($p['created_at'] ?? ''));
+        $entry = [
+            'paymentId' => $pid,
+            'courier' => 'Steadfast',
+            'amount' => (float)($p['amount'] ?? 0),
+            'charges' => (float)($p['charges'] ?? 0),
+            'total' => (float)($p['total'] ?? ($p['amount'] ?? 0)),
+            'method' => (string)($p['method'] ?? ''),
+            'status' => (string)($p['status_label'] ?? ($p['status'] ?? '')),
+            'createdAt' => (string)($p['created_at'] ?? ''),
+            'paidAt' => $paidAt,
+        ];
+        $already = $stored[$pid] ?? null;
+        // A payout whose parcels are already applied is only refreshed in the list
+        if ($already && !empty($already['parcelsApplied'])) {
+            $stored[$pid] = array_merge($already, $entry, ['parcelsApplied' => true]);
+            continue;
+        }
+        $report['newPayouts']++;
+        $detail = sfApiGet($keys, 'payments/' . rawurlencode($pid));
+        $parcels = ($detail['code'] === 200) ? sfFindParcelList($detail['data']) : [];
+        if (empty($report['parcelFields']) && !empty($parcels)) $report['parcelFields'] = array_keys($parcels[0]);
+        $matched = 0;
+        foreach ($parcels as $parcel) {
+            $report['parcels']++;
+            $inv = trim((string)($parcel['invoice'] ?? ''));
+            $cid = trim((string)($parcel['consignment_id'] ?? ''));
+            $orderId = null; $orderData = null;
+            if ($inv !== '') {
+                $r = courierFirestoreRequest('GET', 'orders/' . rawurlencode($inv));
+                if ($r['code'] === 200 && !empty($r['data']['fields'])) {
+                    $orderId = $inv;
+                    $orderData = firestoreDecodeValue(['mapValue' => ['fields' => $r['data']['fields']]]);
+                }
+            }
+            if (!$orderId && $cid !== '') {
+                foreach (['courierConsignmentId', 'courierTrackingId', 'courierAccount.consignmentId'] as $f) {
+                    $found = courierFindOrderByField($f, $cid);
+                    // Booked parcels may keep the consignment id as a number
+                    if (!$found && ctype_digit($cid)) $found = courierFindOrderByField($f, (int)$cid, true);
+                    if ($found) { $orderId = $found['id']; $orderData = $found['data']; break; }
+                }
+            }
+            if (!$orderId) {
+                if (count($report['unmatched']) < 30) $report['unmatched'][] = $inv !== '' ? $inv : $cid;
+                continue;
+            }
+            $existing = is_array($orderData['courierAccount'] ?? null) ? $orderData['courierAccount'] : [];
+            $acc = ['courier' => 'Steadfast', 'paymentId' => $pid, 'paidAt' => $paidAt, 'updatedAt' => gmdate('c')];
+            if ($cid !== '') $acc['consignmentId'] = $cid;
+            // Figures the payout lists for this parcel (Excel/CSV figures stay as they are)
+            if (($existing['source'] ?? '') !== 'csv') {
+                $collected = sfNum($parcel, ['collected_amount', 'cod_amount', 'collection', 'cash_collection']);
+                $charge = sfNum($parcel, ['delivery_charge', 'delivery_fee', 'shipping_charge']);
+                $codFee = sfNum($parcel, ['cod_charge', 'cod_fee', 'collection_charge']);
+                $returnCharge = sfNum($parcel, ['return_charge', 'return_fee']);
+                if ($collected !== null) $acc['collected'] = $collected;
+                if ($charge !== null) $acc['charge'] = $charge;
+                if ($codFee !== null) $acc['codFee'] = $codFee;
+                if ($returnCharge !== null) $acc['returnCharge'] = $returnCharge;
+            }
+            $payout = sfNum($parcel, ['payable', 'payable_amount', 'net_amount', 'paid_amount', 'amount']);
+            if ($payout !== null) $acc['payout'] = $payout;
+            $fieldsOut = [];
+            $mask = [];
+            foreach ($acc as $k => $v) {
+                $fieldsOut[$k] = firestoreEncodeValue($v);
+                $mask[] = 'updateMask.fieldPaths=' . rawurlencode('courierAccount.' . $k);
+            }
+            $patch = courierFirestoreRequest('PATCH', 'orders/' . rawurlencode($orderId) . '?' . implode('&', $mask), [
+                'fields' => ['courierAccount' => ['mapValue' => ['fields' => $fieldsOut]]],
+            ]);
+            if ($patch['code'] >= 200 && $patch['code'] < 300) { $matched++; $report['matched']++; }
+        }
+        $entry['parcelCount'] = count($parcels);
+        $entry['parcelsMatched'] = $matched;
+        // Paid payouts with their parcels applied are not read again
+        $entry['parcelsApplied'] = ($detail['code'] === 200 && $paidAt !== '' && $matched === count($parcels));
+        $stored[$pid] = $entry;
+    }
+
+    // Keep the newest 300 payouts
+    $list = array_values($stored);
+    usort($list, fn($a, $b) => strcmp((string)($b['createdAt'] ?? ''), (string)($a['createdAt'] ?? '')));
+    $list = array_slice($list, 0, 300);
+    courierFirestoreRequest('PATCH', 'admin_config/courier_payouts?updateMask.fieldPaths=list&updateMask.fieldPaths=updatedAt', [
+        'fields' => ['list' => firestoreEncodeValue($list), 'updatedAt' => firestoreEncodeValue(gmdate('c'))],
+    ]);
+    echo json_encode(['success' => true, 'report' => $report, 'payouts' => $list], JSON_UNESCAPED_UNICODE);
     exit;
 }
 

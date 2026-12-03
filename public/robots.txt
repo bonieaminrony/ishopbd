@@ -5,8 +5,10 @@ Allow: /
 Disallow: /api/
 Allow: /api/products
 Allow: /api/banners
+Allow: /api/campaigns
 Allow: /api/marketing/public-config
 Allow: /api/product-image/
+Allow: /api/embedded-image.php
 Allow: /api/img_cache/
 Allow: /api/merchant-feed.xml
 Disallow: /scratch/

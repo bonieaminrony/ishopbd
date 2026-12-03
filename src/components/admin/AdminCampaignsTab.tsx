@@ -3,7 +3,7 @@ import { Check, Copy, Edit3, ExternalLink, Gift, Loader2, Plus, Search, Trash2, 
 import { doc, updateDoc } from 'firebase/firestore';
 import toast from 'react-hot-toast';
 import { db } from '../../lib/firebase';
-import { campaignLink, normalizeCampaignSlug, suggestCampaignSlug } from '../../utils/campaign';
+import { campaignLink, clearCampaignsServerCopy, normalizeCampaignSlug, suggestCampaignSlug } from '../../utils/campaign';
 
 export interface AdminCampaignsTabProps {
   campaigns: any[];
@@ -78,6 +78,7 @@ export default function AdminCampaignsTab({
     setTogglingId(c.id);
     try {
       await updateDoc(doc(db, 'campaigns', c.id), { isActive: !c.isActive, updatedAt: new Date().toISOString() });
+      clearCampaignsServerCopy();
       toast.success(!c.isActive ? 'ক্যাম্পেইন চালু হয়েছে' : 'ক্যাম্পেইন বন্ধ (Draft) করা হয়েছে');
     } catch (err) {
       console.error('Campaign toggle failed', err);

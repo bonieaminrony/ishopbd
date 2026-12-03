@@ -1,3 +1,4 @@
+import { findFreeDeliveryPair } from '../utils/freeDeliveryPartners';
 import React, { createContext, useContext, useState, useMemo, useEffect, useCallback, MouseEvent } from 'react';
 import { Product } from '../types';
 import { trackAddToCart } from '../utils/tracking';
@@ -48,6 +49,7 @@ type CartContextType = {
   setDeliveryArea: any;
   addToCartInternal: any;
   addToCart: any;
+  addToCheckout: any;
   updateQuantity: any;
   setQuantityDirect: any;
   removeItem: any;
@@ -172,6 +174,22 @@ const addToCartInternal = useCallback((product: Product, color?: string, size?: 
     setTimeout(() => setShowToast(false), 2000);
   }, []);
 
+/** Adds a product to the open checkout (and to the cart when the checkout is the cart). */
+const addToCheckout = (product: Product, color?: string, size?: string, quantity: number = 1) => {
+    const line = { product, quantity, color, size, variantImage: product.variants?.find((v) => (v.name || '') === (color || ''))?.image || product.image };
+    const isCartCheckout = cartItems.length > 0 &&
+                           checkoutItems.length === cartItems.length &&
+                           checkoutItems.every((item, idx) =>
+                             item.product.id === cartItems[idx].product.id &&
+                             item.quantity === cartItems[idx].quantity &&
+                             item.color === cartItems[idx].color &&
+                             item.size === cartItems[idx].size
+                           );
+    if (isCartCheckout) setCartItems((prev) => [...prev, line as any]);
+    setCheckoutItems((prev: any[]) => [...prev, line]);
+    trackAddToCart({ id: product.id, name: product.name, price: Number(product.price || 0), quantity, category: product.category, brand: product.brand });
+  };
+
 const addToCart = useCallback((e: MouseEvent, product: Product) => {
     e.stopPropagation();
     // Default to first variant name/size, then first color, then undefined
@@ -277,6 +295,8 @@ const getProductPrice = (product: Product | undefined, quantity: number) => {
 const getDeliveryCharge = (items: any[], area: string, coupon: any) => {
     if (coupon) return 0;
     if (items && items.some((item: any) => item.product?.isFreeDelivery)) return 0;
+    // "Order together" partner products in one order: free delivery everywhere
+    if (findFreeDeliveryPair(items)) return 0;
 
     // Custom product-level fixed delivery charge (applicable nationwide)
     const customChargeItems = (items || []).filter(
@@ -397,6 +417,7 @@ useEffect(() => {
     setDeliveryArea,
     addToCartInternal,
     addToCart,
+    addToCheckout,
     updateQuantity,
     setQuantityDirect,
     removeItem,

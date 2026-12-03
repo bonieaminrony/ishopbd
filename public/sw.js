@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ishopbd-cache-v12';
+const CACHE_NAME = 'ishopbd-cache-v13';
 const STATIC_ASSETS = [
   '/manifest.json',
   '/logo.png',
@@ -89,7 +89,7 @@ self.addEventListener('fetch', event => {
           });
         }
         return networkResponse;
-      });
+      }).catch(() => cachedResponse || new Response('', { status: 503, statusText: 'Service Unavailable' }));
     })
   );
 });

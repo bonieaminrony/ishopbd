@@ -1,6 +1,23 @@
 import React from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X } from 'lucide-react';
+import { ownPolicyText, POLICIES, PolicyKey } from '../utils/policies';
+
+/** The admin's full text, or the standard sections (same text as the server page). */
+function PolicyBody({ k, siteConfig }: { k: PolicyKey; siteConfig: any }) {
+  const own = ownPolicyText(k, siteConfig);
+  if (own) return <div className="whitespace-pre-wrap leading-relaxed">{own}</div>;
+  return (
+    <div className="space-y-4">
+      {POLICIES[k].sections.map((sec) => (
+        <section key={sec.h}>
+          <h4 className="font-bold text-secondary mb-1">{sec.h}</h4>
+          <p className="leading-relaxed text-gray-700">{sec.p}</p>
+        </section>
+      ))}
+    </div>
+  );
+}
 
 export interface PolicyModalProps {
   activePolicy: 'about' | 'privacy' | 'refund' | 'terms' | null;
@@ -27,12 +44,7 @@ export default function PolicyModal({ activePolicy, setActivePolicy, siteConfig 
         onClick={(e) => e.stopPropagation()}
       >
         <div className="p-4 sm:p-6 border-b border-gray-100 flex items-center justify-between bg-primary text-white shrink-0">
-          <h3 className="text-lg sm:text-xl font-bold">
-            {activePolicy === "about" && "আমাদের সম্পর্কে"}
-            {activePolicy === "privacy" && "গোপনীয়তা নীতি"}
-            {activePolicy === "refund" && "রিফান্ড পলিসি"}
-            {activePolicy === "terms" && "নিয়মাবলী ও শর্তাবলী"}
-          </h3>
+          <h3 className="text-lg sm:text-xl font-bold">{POLICIES[activePolicy].title}</h3>
           <button
             onClick={() => setActivePolicy(null)}
             className="p-2 hover:bg-white/20 rounded-full transition-colors"
@@ -46,9 +58,7 @@ export default function PolicyModal({ activePolicy, setActivePolicy, siteConfig 
               <p className="font-bold text-lg text-primary">
                 i SHOP BD - বাংলাদেশের অন্যতম জনপ্রিয় গ্যাজেট ও লাইফস্টাইল শপ
               </p>
-              <div className="whitespace-pre-wrap leading-relaxed">
-                {siteConfig?.aboutUs || "i SHOP BD (ishopbd.com) একটি বিশ্বস্ত অনলাইন শপ।"}
-              </div>
+              <PolicyBody k="about" siteConfig={siteConfig} />
               <div className="pt-4 border-t border-gray-100">
                 <p className="font-black text-secondary mb-2 uppercase text-[10px] md:text-xs tracking-widest">যোগাযোগ:</p>
                 <p className="text-sm font-bold text-gray-600">
@@ -61,19 +71,13 @@ export default function PolicyModal({ activePolicy, setActivePolicy, siteConfig 
             </div>
           )}
           {activePolicy === "privacy" && (
-            <div className="space-y-4 whitespace-pre-wrap leading-relaxed">
-              {siteConfig?.privacyPolicy || "আপনার ব্যক্তিগত তথ্যের সুরক্ষা আমাদের প্রধান অগ্রাধিকার।"}
-            </div>
+            <PolicyBody k="privacy" siteConfig={siteConfig} />
           )}
           {activePolicy === "refund" && (
-            <div className="space-y-4 whitespace-pre-wrap leading-relaxed">
-              {siteConfig?.refundPolicy || "পণ্য হাতে পাওয়ার পর কোনো সমস্যা থাকলে ৭ দিনের মধ্যে রিটার্ন/রিফান্ড প্রযোজ্য।"}
-            </div>
+            <PolicyBody k="refund" siteConfig={siteConfig} />
           )}
           {activePolicy === "terms" && (
-            <div className="space-y-4 whitespace-pre-wrap leading-relaxed">
-              {siteConfig?.termsAndConditions || "ওয়েবসাইট ব্যবহারের মাধ্যমে আপনি আমাদের শর্তাবলীতে সম্মত হচ্ছেন।"}
-            </div>
+            <PolicyBody k="terms" siteConfig={siteConfig} />
           )}
         </div>
         <div className="p-6 border-t border-gray-100 bg-gray-50 flex justify-end">

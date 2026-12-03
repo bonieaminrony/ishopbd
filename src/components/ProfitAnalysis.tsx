@@ -1,10 +1,11 @@
 import React, { useMemo, useState, useEffect, useRef } from 'react';
-import { TrendingUp, DollarSign, Activity, Package, Plus, Trash2, Receipt, ShoppingCart, Edit2, X, Save, Download, ChevronDown } from 'lucide-react';
+import { TrendingUp, DollarSign, Activity, Package, Plus, Trash2, Receipt, ShoppingCart, Edit2, X, Save, Download, ChevronDown, Truck } from 'lucide-react';
 import { collection, addDoc, deleteDoc, doc, updateDoc, serverTimestamp, Timestamp } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { Expense } from '../types';
 import { formatEnglishDateTime } from '../utils/helpers';
 import ProductCostsPanel from './admin/ProductCostsPanel';
+import CourierAccountsPanel from './admin/CourierAccountsPanel';
 
 interface ProfitAnalysisProps {
   orderHistory: any[];
@@ -20,7 +21,7 @@ export default function ProfitAnalysis({ orderHistory, products, expenses }: Pro
   const [selectedPeriod, setSelectedPeriod] = useState<string>('all');
   const [isDownloadDropdownOpen, setIsDownloadDropdownOpen] = useState(false);
   const downloadDropdownRef = useRef<HTMLDivElement>(null);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'orders' | 'expenses' | 'products'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'orders' | 'expenses' | 'products' | 'courier'>('dashboard');
 
   useEffect(() => {
     const handleClickOutside = (event: any) => {
@@ -701,7 +702,15 @@ export default function ProfitAnalysis({ orderHistory, products, expenses }: Pro
           >
             <Package size={18} /> প্রোডাক্টের খরচ
           </button>
+          <button
+            onClick={() => setActiveTab('courier')}
+            className={`md:flex-1 shrink-0 whitespace-nowrap py-2.5 md:py-3 px-3 md:px-4 rounded-xl text-xs md:text-sm font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${activeTab === 'courier' ? 'bg-[#4f46e5]/10 text-[#4f46e5] shadow-sm' : 'text-gray-500 hover:bg-gray-50 hover:text-gray-900'}`}
+          >
+            <Truck size={18} /> Courier & P&L
+          </button>
         </div>
+
+        {activeTab === 'courier' && <CourierAccountsPanel orders={orderHistory || []} products={products || []} />}
 
         {activeTab === 'products' && (
           <ProductCostsPanel

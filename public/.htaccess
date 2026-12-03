@@ -8,6 +8,11 @@ AddCharset UTF-8 .html .css .js .json .xml .php .svg .webmanifest
   RewriteEngine On
   RewriteBase /
 
+  # One address for the shop: www.ishopbd.com -> ishopbd.com (Google showed the www copy,
+  # without the site icon, and split the ranking between the two)
+  RewriteCond %{HTTP_HOST} ^www\.ishopbd\.com$ [NC]
+  RewriteRule ^(.*)$ https://ishopbd.com/$1 [R=301,L]
+
   # Preserve Authorization & X-Admin-Token headers for PHP on Apache/LiteSpeed
   RewriteCond %{HTTP:Authorization} .
   RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
@@ -46,11 +51,15 @@ AddCharset UTF-8 .html .css .js .json .xml .php .svg .webmanifest
   RewriteRule ^api/admin/marketing-test/([a-zA-Z0-9_-]+)$ api/marketing.php?action=test&platform=$1 [L,QSA]
   RewriteRule ^api/track-event$ api/track-event.php [L]
   RewriteRule ^api/track-visit$ api/track-visit.php [L,QSA]
+  RewriteRule ^api/boot-error$ api/boot-error.php [L,QSA]
+  RewriteRule ^api/campaigns$ api/campaigns.php [L,QSA]
   RewriteRule ^api/admin/traffic-stats$ api/traffic-stats.php [L,QSA]
   RewriteRule ^api/reward-points$ api/reward-points.php [L]
   RewriteRule ^api/check-coupon$ api/check-coupon.php [L]
+  RewriteRule ^api/place-order$ api/place-order.php [L]
   RewriteRule ^api/generate-product-tags$ api/generate-product-tags.php [L]
   RewriteRule ^api/admin/courier/sync-all$ api/courier-sync.php?action=sync-all [L,QSA]
+  RewriteRule ^api/admin/courier/sync-payouts$ api/courier-sync.php?action=sync-payouts [L,QSA]
   RewriteRule ^api/admin/courier/sync/([^/]+)$ api/courier-sync.php?action=sync-one&orderId=$1 [L,QSA]
   RewriteRule ^api/courier/webhook/steadfast$ api/courier-sync.php?action=webhook [L,QSA]
   RewriteRule ^api/admin/keys$ api/courier-sync.php?action=keys [L,QSA]
@@ -157,7 +166,7 @@ AddCharset UTF-8 .html .css .js .json .xml .php .svg .webmanifest
 </FilesMatch>
 
 # Allow only the specific API and entry PHP files
-<FilesMatch "^(index|app|products|invalidate-product-cache|banners|invalidate-banner-cache|send-sms|send-bulk-sms|send-push|confirm-order|send-email|product-image|chat|ai-search|steadfast-bulk|steadfast-status|steadfast-fraud|verify-admin|test_dns|auth-proxy|ping|marketing|track-event|track-visit|traffic-stats|reward-points|generate-product-tags|check-coupon|courier-sync|llms|merchant-feed|sitemap)\.php$">
+<FilesMatch "^(index|app|products|invalidate-product-cache|banners|campaigns|invalidate-banner-cache|send-sms|send-bulk-sms|send-push|confirm-order|send-email|product-image|embedded-image|chat|ai-search|steadfast-bulk|steadfast-status|steadfast-fraud|verify-admin|test_dns|auth-proxy|ping|marketing|track-event|track-visit|boot-error|traffic-stats|reward-points|generate-product-tags|check-coupon|place-order|courier-sync|llms|merchant-feed|sitemap)\.php$">
   <IfModule mod_authz_core.c>
     Require all granted
   </IfModule>

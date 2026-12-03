@@ -112,7 +112,9 @@ export function productDescription(p: any): string {
   const custom = stripHtml(p?.metaDescription || '');
   if (custom.length >= 50) return clip(custom, DESC_MAX);
   const about = stripHtml(p?.shortDescription || p?.description || '');
-  const lead = about && about.toLowerCase() !== name.toLowerCase() ? about : `${name} কিনুন ${SITE.name} থেকে।`;
+  let lead = about && about.toLowerCase() !== name.toLowerCase() ? about : `${name} কিনুন ${SITE.name} থেকে।`;
+  // Colour versions share one text: start with the product's own name so every page differs
+  if (about && !about.toLowerCase().includes(name.toLowerCase())) lead = `${name} – ${about}`;
   const room = DESC_MAX - tail.length - 1;
   return `${clip(lead, Math.max(60, room))} ${tail}`;
 }

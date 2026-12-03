@@ -23,6 +23,7 @@ if (!file_exists($htmlPath)) {
 
 $html = file_get_contents($htmlPath);
 require_once __DIR__ . '/api/_seo_lib.php';
+require_once __DIR__ . '/api/_campaigns_lib.php';
 
 // Protocol & Host detection
 $protocol = "https";
@@ -245,6 +246,12 @@ function parseFirestoreBannerDoc($doc) {
 }
 
 // Fetch all active banners with short disk cache (proactively invalidated on admin banner updates)
+/** Link to /api/embedded-image.php for a picture stored as text; changes when the picture does. */
+function embeddedImageLink($type, $id, $field, $data) {
+    $v = substr(md5(strlen($data) . substr($data, 0, 4096) . substr($data, -4096)), 0, 12);
+    return '/api/embedded-image.php?t=' . $type . '&id=' . rawurlencode((string)$id) . '&f=' . $field . '&v=' . $v;
+}
+
 function getAllBannersCached() {
     $cacheFile = __DIR__ . '/api/banners_cache.json';
     $cacheTtl = 300; // 5 minutes, cleared immediately via /api/invalidate-banner-cache
@@ -387,6 +394,55 @@ function getEffectiveRequestUri() {
     return '';
 }
 
+/** Same address once both are decoded (Bangla slugs may arrive encoded or not). */
+function seoSamePath($a, $b) {
+    $n = function ($x) {
+        $x = rawurldecode((string)$x);
+        if (class_exists('Normalizer')) {
+            $y = Normalizer::normalize($x, Normalizer::FORM_C);
+            if ($y !== false) $x = $y;
+        }
+        return $x;
+    };
+    return $n($a) === $n($b);
+}
+
+/**
+ * Permanent redirect to the one address a page should have, so search engines keep a single
+ * copy (wrong slug, old /product/ links, ?p= links, trailing slash). Other query parameters
+ * (fbclid, utm_…) are kept for the ad trackers.
+ */
+function seoRedirectTo($path, $dropParams = []) {
+    if (!in_array($_SERVER['REQUEST_METHOD'] ?? 'GET', ['GET', 'HEAD'], true)) return;
+    $q = $_GET;
+    unset($q['__route__']);
+    foreach ($dropParams as $k) unset($q[$k]);
+    $encoded = implode('/', array_map('rawurlencode', explode('/', (string)$path)));
+    header('Location: ' . SEO_SITE_URL . $encoded . ($q ? '?' . http_build_query($q) : ''), true, 301);
+    exit;
+}
+
+/**
+ * The admin's policy texts and helpline numbers (config/site, publicly readable), kept for an hour.
+ * Returns [] when they cannot be read: the standard texts are used then.
+ */
+function seoSiteTexts() {
+    $cache = sys_get_temp_dir() . '/ishopbd_site_texts.json';
+    if (is_file($cache) && time() - filemtime($cache) < 3600) {
+        $c = json_decode((string)@file_get_contents($cache), true);
+        if (is_array($c)) return $c;
+    }
+    $ctx = stream_context_create(['http' => ['timeout' => 4, 'ignore_errors' => true]]);
+    $raw = @file_get_contents('https://firestore.googleapis.com/v1/projects/i-shop-bd/databases/(default)/documents/config/site', false, $ctx);
+    $doc = $raw ? json_decode($raw, true) : null;
+    $out = [];
+    foreach (['aboutUs', 'privacyPolicy', 'refundPolicy', 'termsAndConditions', 'supportPhone1', 'supportPhone2', 'facebookUrl'] as $k) {
+        if (isset($doc['fields'][$k]['stringValue'])) $out[$k] = (string)$doc['fields'][$k]['stringValue'];
+    }
+    if ($doc) @file_put_contents($cache, json_encode($out, JSON_UNESCAPED_UNICODE));
+    return $out;
+}
+
 // Fetch all cached products
 $allProducts = getAllProductsCached();
 $publishedProducts = array_values(array_filter($allProducts, 'seoIsPublished'));
@@ -396,10 +452,18 @@ $effectiveUriEarly = getEffectiveRequestUri();
 $pathEarly = parse_url($effectiveUriEarly, PHP_URL_PATH) ?: $effectiveUriEarly;
 $pathEarly = '/' . ltrim((string)$pathEarly, '/');
 $isOrderSuccessPage = ($pathEarly === '/order-success');
+// Policy pages: /about, /privacy-policy, /refund-policy, /terms (text shared with the app: policies.json)
+if (rtrim($pathEarly, '/') === '/contact') seoRedirectTo('/about'); // contact details are on the About page
+$policyKey = null;
+$policies = json_decode((string)@file_get_contents(__DIR__ . '/api/policies.json'), true) ?: [];
+foreach ($policies as $k => $pol) {
+    if (rtrim($pathEarly, '/') === ($pol['path'] ?? '#')) { $policyKey = $k; break; }
+}
 $isDashboard = (bool)preg_match('~^/dashboard(?:/|$)~i', $pathEarly);
 
 // 1. Product page
-$productIdentifier = isset($_GET['p']) ? $_GET['p'] : (isset($_GET['product']) ? $_GET['product'] : (isset($_GET['landing']) ? $_GET['landing'] : null));
+$productIdentifier = isset($_GET['p']) ? $_GET['p'] : (isset($_GET['product']) ? $_GET['product'] : (isset($_GET['id']) ? $_GET['id'] : (isset($_GET['landing']) ? $_GET['landing'] : null)));
+$productFromQuery = $productIdentifier !== null && !isset($_GET['landing']);
 if (!$productIdentifier && preg_match('~^/(?:product|p|landing)/([^/?#]+)~i', $pathEarly, $matches)) {
     $productIdentifier = urldecode($matches[1]);
 }
@@ -428,6 +492,9 @@ if ($isDashboard) {
 } elseif ($matchedProduct) {
     $p = $matchedProduct;
     $path = $productPathFn($p);
+    if (!isset($_GET['landing']) && ($productFromQuery || !seoSamePath($pathEarly, $path))) {
+        seoRedirectTo($path, ['p', 'product', 'id']);
+    }
     $crumbs = [['name' => SEO_SITE_NAME, 'url' => SEO_SITE_URL . '/']];
     if (!empty($p['category'])) $crumbs[] = ['name' => $p['category'], 'url' => SEO_SITE_URL . seoCategoryPath($p['category'])];
     if (!empty($p['category']) && !empty($p['subcategory'])) $crumbs[] = ['name' => $p['subcategory'], 'url' => SEO_SITE_URL . seoCategoryPath($p['category'], $p['subcategory'])];
@@ -482,8 +549,15 @@ if ($isDashboard) {
             if (seoSlugify($s) === $subcategorySlug) { $sub = $s; break; }
         }
     }
+    // One address per category (no trailing slash, lower case, no ?category= form)
+    if ($category !== null && ($subcategorySlug === '' || $sub !== null)) {
+        $catPath = seoCategoryPath($category, $sub);
+        if (!seoSamePath($pathEarly, $catPath)) seoRedirectTo($catPath, ['category', 'c', 'subcategory', 'sub']);
+    }
 
     if ($category === null) {
+        // Not a category the shop has: tell search engines so (the app still opens for people)
+        http_response_code(404);
         $label = ucwords(str_replace('-', ' ', $categorySlug));
         $html = seoApplyHead($html, [
             'title' => $label . ' | ' . SEO_SITE_NAME, 'description' => seoHomeDescription($publishedProducts),
@@ -531,6 +605,40 @@ if ($isDashboard) {
         $html = seoInjectSsr($html, $inner);
     }
 
+} elseif ($policyKey !== null) {
+    $pol = $policies[$policyKey];
+    if ($pathEarly !== $pol['path']) seoRedirectTo($pol['path']);
+    $texts = seoSiteTexts();
+    $field = ['about' => 'aboutUs', 'privacy' => 'privacyPolicy', 'refund' => 'refundPolicy', 'terms' => 'termsAndConditions'][$policyKey] ?? '';
+    $own = trim((string)($texts[$field] ?? ''));
+    $body = '';
+    if (mb_strlen($own, 'UTF-8') >= 300) {
+        // The admin wrote a full page: show it as written (same rule as the app)
+        foreach (preg_split('/\n{2,}/u', $own) as $para) $body .= '<p>' . nl2br(seoEsc(trim($para))) . '</p>';
+    } else {
+        foreach ($pol['sections'] as $sec) $body .= '<h2>' . seoEsc($sec['h']) . '</h2><p>' . seoEsc($sec['p']) . '</p>';
+    }
+    if ($policyKey === 'about') {
+        $phones = array_filter([$texts['supportPhone1'] ?? '01777-600844', $texts['supportPhone2'] ?? '01977-600844']);
+        $body .= '<p>হেল্পলাইন: ' . implode(', ', array_map(function ($ph) { return '<a href="tel:' . seoEsc(preg_replace('/\D/', '', $ph)) . '">' . seoEsc($ph) . '</a>'; }, $phones)) . '</p>';
+        $body .= '<p>ফেসবুক: <a href="' . seoEsc($texts['facebookUrl'] ?? 'https://www.facebook.com/online.ishopbd') . '">iShopBD</a></p>';
+    }
+    $links = '';
+    foreach ($policies as $k => $pp) {
+        if ($k !== $policyKey) $links .= '<a href="' . seoEsc($pp['path']) . '">' . seoEsc($pp['title']) . '</a>';
+    }
+    $html = seoApplyHead($html, [
+        'title' => $pol['seoTitle'],
+        'description' => $pol['description'],
+        'canonical' => SEO_SITE_URL . $pol['path'],
+        'ogType' => 'website',
+        'jsonLd' => ['seo-ld-breadcrumb' => seoBreadcrumb([
+            ['name' => SEO_SITE_NAME, 'url' => SEO_SITE_URL . '/'],
+            ['name' => $pol['title'], 'url' => SEO_SITE_URL . $pol['path']],
+        ])],
+    ]);
+    $html = seoInjectSsr($html, '<nav aria-label="Breadcrumb"><a href="/">' . SEO_SITE_NAME . '</a> / </nav><h1>' . seoEsc($pol['title']) . '</h1>' . $body . '<div class="chips">' . $links . '</div>');
+
 } elseif ($isOrderSuccessPage) {
     $html = seoApplyHead($html, [
         'title' => 'অর্ডার সম্পন্ন হয়েছে | ' . SEO_SITE_NAME, 'description' => 'আপনার অর্ডার সফলভাবে সম্পন্ন হয়েছে। ধন্যবাদ!',
@@ -541,6 +649,10 @@ if ($isDashboard) {
     // Home page, and any other address the app handles itself.
     $isHome = ($pathEarly === '/' || $pathEarly === '');
     $notFoundProduct = (bool)$productIdentifier;
+    // Addresses the app really has: everything else is "not found" for search engines
+    // (people still get the app, which shows its home page). Removed products too.
+    $isAppPage = $isHome || preg_match('~^/(?:campaign/[^/]+|profile)/?$~i', $pathEarly);
+    if ($notFoundProduct || !$isAppPage) http_response_code(404);
     $html = seoApplyHead($html, [
         'title' => seoHomeTitle(),
         'description' => seoHomeDescription($publishedProducts),
@@ -561,23 +673,51 @@ if ($isDashboard) {
     }
 }
 
+// Campaign links (/campaign/<slug>, ?campaign=): the campaigns go into the page so it shows at
+// once instead of waiting ~4 s for a Firestore connection in the browser
+$inlineBootstrapScripts = '';
+if (stripos($pathEarly, '/campaign/') === 0 || isset($_GET['campaign'])) {
+    $pageCampaigns = campaignsLoad();
+    if (is_array($pageCampaigns)) {
+        $campaignsJson = json_encode($pageCampaigns, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP);
+        $inlineBootstrapScripts .= "<script>window.__INITIAL_CAMPAIGNS__ = {$campaignsJson};</script>\n";
+    }
+}
+
 // Inject Initial Live Banners for Instant First Paint (Zero Old-Banner Flash)
 $allBanners = getAllBannersCached();
 if (!empty($allBanners)) {
-    $cleanBannersJson = json_encode($allBanners, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-    $html = str_replace('</head>', "<script>window.__INITIAL_BANNERS__ = {$cleanBannersJson};</script></head>", $html);
+    // Pictures kept inside a banner as text go out as a short link instead (one was 185 KB on
+    // every page, which slowed phones on mobile data before the shop could start)
+    $allBanners = array_map(function ($b) {
+        if (!is_array($b)) return $b;
+        $bid = !empty($b['id']) ? $b['id'] : '';
+        foreach (['image', 'mobileImage', 'desktopImage', 'imageUrl', 'bgImage', 'rightTopImage', 'rightBottomImage'] as $f) {
+            if (!empty($b[$f]) && is_string($b[$f]) && strpos($b[$f], 'data:image') === 0) {
+                $b[$f] = $bid ? embeddedImageLink('banner', $bid, $f, $b[$f]) : '';
+            }
+        }
+        return $b;
+    }, $allBanners);
+    $cleanBannersJson = json_encode($allBanners, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP);
+    $inlineBootstrapScripts .= "<script>window.__INITIAL_BANNERS__ = {$cleanBannersJson};</script>\n";
 }
 // Inject Initial Cached Products for Instant Client-side Hydration
 if (!empty($allProducts)) {
     $lightProducts = array_map(function($p) {
         $clean = $p;
         $pid = isset($clean['id']) ? $clean['id'] : '';
-        if ($pid && !empty($clean['image']) && strpos($clean['image'], 'data:image') === 0) {
+        if ($pid && !empty($clean['image']) && is_string($clean['image']) && strpos($clean['image'], 'data:image') === 0) {
+            $replaced = false;
             foreach (['webp', 'jpg', 'png'] as $ext) {
                 if (file_exists(__DIR__ . "/api/img_cache/{$pid}.{$ext}")) {
                     $clean['image'] = "/api/img_cache/{$pid}.{$ext}";
+                    $replaced = true;
                     break;
                 }
+            }
+            if (!$replaced) {
+                $clean['image'] = "/api/product-image/{$pid}";
             }
         }
         if (!empty($clean['images']) && is_array($clean['images'])) {
@@ -592,8 +732,8 @@ if (!empty($allProducts)) {
                             break;
                         }
                     }
-                    if (!$found && $idx === 0) {
-                        $cleanedImages[] = $clean['image'];
+                    if (!$found) {
+                        $cleanedImages[] = $idx === 0 ? $clean['image'] : "/api/product-image/{$pid}?idx={$idx}";
                     }
                 } else {
                     $cleanedImages[] = $img;
@@ -601,14 +741,26 @@ if (!empty($allProducts)) {
             }
             $clean['images'] = $cleanedImages;
         }
-        if (isset($clean['description']) && strlen($clean['description']) > 1000) {
-            $clean['description'] = mb_substr(strip_tags($clean['description']), 0, 500, 'UTF-8');
+        // Colour photos kept as text inside a variant go out as a short link too
+        if ($pid && !empty($clean['variants']) && is_array($clean['variants'])) {
+            foreach ($clean['variants'] as $vi => $variant) {
+                if (is_array($variant) && !empty($variant['image']) && is_string($variant['image']) && strpos($variant['image'], 'data:image') === 0) {
+                    $clean['variants'][$vi]['image'] = embeddedImageLink('product', $pid, 'variant-' . (int)$vi, $variant['image']);
+                }
+            }
+        }
+        if (isset($clean['description']) && strlen($clean['description']) > 300) {
+            $clean['description'] = mb_substr(strip_tags($clean['description']), 0, 200, 'UTF-8');
         }
         return $clean;
     }, $allProducts);
 
-    $cleanJson = json_encode($lightProducts, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-    $html = str_replace('</head>', "<script>window.__INITIAL_PRODUCTS__ = {$cleanJson};</script></head>", $html);
+    $cleanJson = json_encode($lightProducts, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP);
+    $inlineBootstrapScripts .= "<script>window.__INITIAL_PRODUCTS__ = {$cleanJson};</script>\n";
+}
+
+if ($inlineBootstrapScripts !== '') {
+    $html = str_replace('</body>', "{$inlineBootstrapScripts}</body>", $html);
 }
 
 echo $html;

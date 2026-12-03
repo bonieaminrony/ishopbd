@@ -1,4 +1,4 @@
-import {StrictMode, Suspense} from 'react';
+import {StrictMode, Suspense, useEffect} from 'react';
 import {createRoot} from 'react-dom/client';
 import { HelmetProvider } from 'react-helmet-async';
 import App from './App.tsx';
@@ -26,8 +26,21 @@ try {
   console.warn("Could not patch Storage.prototype.setItem:", e);
 }
 
+/** Tells the startup safety net in index.html that the app is on screen (hides its help bar). */
+function StartedSignal() {
+  useEffect(() => {
+    try {
+      (window as any).__ishopbdStarted?.();
+    } catch {
+      /* nothing to do */
+    }
+  }, []);
+  return null;
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
+    <StartedSignal />
     <HelmetProvider>
       <ErrorBoundary>
         <AuthProvider>

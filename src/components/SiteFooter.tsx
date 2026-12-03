@@ -1,3 +1,4 @@
+import { policyPath } from '../utils/policies';
 import React from 'react';
 import { CreditCard, Download, Facebook, Phone } from 'lucide-react';
 
@@ -56,36 +57,52 @@ export default function SiteFooter({
                 </button>
               </li>
               <li>
-                <button
-                  onClick={() => setActivePolicy('about')}
+                <a
+                  href={policyPath('about')}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setActivePolicy('about');
+                  }}
                   className="hover:text-[#ff5a6e] transition-colors cursor-pointer"
                 >
                   About Us
-                </button>
+                </a>
               </li>
               <li>
-                <button
-                  onClick={() => setActivePolicy('privacy')}
+                <a
+                  href={policyPath('privacy')}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setActivePolicy('privacy');
+                  }}
                   className="hover:text-[#ff5a6e] transition-colors cursor-pointer"
                 >
                   Privacy Policy
-                </button>
+                </a>
               </li>
               <li>
-                <button
-                  onClick={() => setActivePolicy('refund')}
+                <a
+                  href={policyPath('refund')}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setActivePolicy('refund');
+                  }}
                   className="hover:text-[#ff5a6e] transition-colors cursor-pointer"
                 >
                   Refund Policy
-                </button>
+                </a>
               </li>
               <li>
-                <button
-                  onClick={() => setActivePolicy('terms')}
+                <a
+                  href={policyPath('terms')}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setActivePolicy('terms');
+                  }}
                   className="hover:text-[#ff5a6e] transition-colors cursor-pointer"
                 >
                   Terms &amp; Conditions
-                </button>
+                </a>
               </li>
             </ul>
           </div>

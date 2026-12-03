@@ -20,7 +20,10 @@ import LandingDistrictModal from './LandingDistrictModal';
 import { ALL_DISTRICTS, districtThanaMap } from '../constants/data';
 import { cleanLatex, getYouTubeEmbedUrl } from '../utils/helpers';
 import { couponApplies, couponDeliveryCharge, couponDiscount, couponLabel, currentCoupon } from '../utils/coupons';
-import type { InlineCouponControls } from './MobileInlineOrderForm';
+import type { InlineCouponControls, PartnerControls } from './MobileInlineOrderForm';
+import { typingBdPhone } from '../utils/bdPhone';
+import FreeDeliveryPartnerOffer from './FreeDeliveryPartnerOffer';
+import { findFreeDeliveryPair } from '../utils/freeDeliveryPartners';
 
 export interface LandingPageViewProps {
   landingProduct: any;
@@ -60,6 +63,9 @@ export interface LandingPageViewProps {
   isDownloadingReceipt: boolean;
   /** coupon field (same controls as the product page form) */
   coupon?: InlineCouponControls;
+  /** "Order together, free delivery" partner products added on this page */
+  partner?: PartnerControls;
+  getProductPrice?: (product: any, qty: number) => number;
 }
 
 export default function LandingPageView({
@@ -99,6 +105,8 @@ export default function LandingPageView({
   handleDownloadReceipt,
   isDownloadingReceipt,
   coupon,
+  partner,
+  getProductPrice,
 }: LandingPageViewProps) {
   const lCfg = landingProduct.landingConfig || {};
   const baseOldPrice = lCfg.oldPriceOverride ? Number(lCfg.oldPriceOverride) : Number(landingProduct.oldPrice || 0);
@@ -130,8 +138,14 @@ export default function LandingPageView({
   const couponCut = couponDiscount(couponLine, liveCoupon, () => price);
   const couponFits = couponApplies(couponLine, liveCoupon);
   const [couponOpen, setCouponOpen] = React.useState(false);
-  const deliveryCharge = couponDeliveryCharge(getDeliveryCharge(couponLine, landingArea, null), liveCoupon, couponLine);
-  const totalAmount = Math.max(0, price + deliveryCharge - couponCut);
+  // Free-delivery partner products added on this page
+  const partnerPrice = (p: any) => Number(getProductPrice ? getProductPrice(p, 1) : p?.price) || 0;
+  const partnerLines = (partner?.lines || []).filter((l) => l?.product && l.product.id !== landingProduct.id);
+  const partnerSubtotal = partnerLines.reduce((sum, l) => sum + partnerPrice(l.product) * (l.quantity || 1), 0);
+  const allLines = [...couponLine, ...partnerLines];
+  const pairFree = Boolean(findFreeDeliveryPair(allLines));
+  const deliveryCharge = couponDeliveryCharge(getDeliveryCharge(allLines, landingArea, null), liveCoupon, couponLine);
+  const totalAmount = Math.max(0, price + partnerSubtotal + deliveryCharge - couponCut);
   const lExtraImages: string[] = lCfg.extraImages || [];
   const lBodyText = lCfg.bodyText || '';
   const lVideoUrls: string[] = [...(lCfg.videoUrls || [])];
@@ -346,6 +360,15 @@ export default function LandingPageView({
             </div>
 
             <form onSubmit={handleLandingCheckout} className="p-6 md:p-8 space-y-6">
+              {partner && (
+                <FreeDeliveryPartnerOffer
+                  lines={allLines}
+                  added={partnerLines}
+                  onAdd={partner.add}
+                  onRemove={partner.remove}
+                  getPrice={partnerPrice}
+                />
+              )}
               <div className="relative">
                 <label className="block text-xs font-bold text-gray-600 uppercase tracking-wider mb-2 ml-1">
                   মোবাইল নাম্বার *
@@ -356,7 +379,7 @@ export default function LandingPageView({
                   autoComplete="tel"
                   required
                   value={landingPhone}
-                  onChange={(e) => setLandingPhone(normalizeBdPhone(e.target.value).slice(0, 11))}
+                  onChange={(e) => setLandingPhone(typingBdPhone(e.target.value))}
                   onFocus={() => setLandingPhoneFocused(true)}
                   onBlur={() => {
                     setTimeout(() => setLandingPhoneFocused(false), 200);
@@ -556,12 +579,12 @@ export default function LandingPageView({
 
               <div className="bg-gray-50 rounded-2xl p-5 border border-gray-100 space-y-3 text-sm">
                 <div className="flex justify-between text-gray-600">
-                  <p>প্রোডাক্টের দাম</p>
-                  <p>৳{price}</p>
+                  <p>প্রোডাক্টের দাম{partnerLines.length > 0 ? ` (${1 + partnerLines.length}টি)` : ''}</p>
+                  <p>৳{price + partnerSubtotal}</p>
                 </div>
                 <div className="flex justify-between text-gray-600">
                   <p>ডেলিভারি চার্জ</p>
-                  <p>{deliveryCharge === 0 ? 'ফ্রি' : `৳${deliveryCharge}`}</p>
+                  <p>{pairFree ? 'ফ্রি ✅' : deliveryCharge === 0 ? 'ফ্রি' : `৳${deliveryCharge}`}</p>
                 </div>
                 {liveCoupon && (
                   <div className="flex justify-between items-center gap-2 text-green-700">

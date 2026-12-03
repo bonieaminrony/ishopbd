@@ -29,6 +29,11 @@ function seoCollapse($s) { return trim(preg_replace('/\s+/u', ' ', (string)$s));
 function seoStripHtml($html) {
     $s = preg_replace('/<[^>]*>?/u', ' ', (string)$html);
     $s = str_replace(['&nbsp;', '&amp;'], [' ', '&'], $s);
+    // Descriptions are often written in Markdown: drop **bold**, _italic_, # headings, list marks, [links](url)
+    $s = preg_replace('/\[([^\]]*)\]\([^)]*\)/u', '$1', $s);
+    $s = preg_replace('/(\*\*|__|\*|`|~~)/u', '', $s);
+    $s = preg_replace('/(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/u', '', $s);
+    $s = preg_replace('/(^|\s)(#{1,6}|[-•]|\d+\.)\s+/u', '$1', $s);
     return seoCollapse($s);
 }
 
@@ -141,6 +146,8 @@ function seoProductDescription($p) {
     $tail = 'দাম ' . seoMoney($p['price'] ?? 0) . '। ক্যাশ অন ডেলিভারি, সারা বাংলাদেশে হোম ডেলিভারি।';
     $about = seoStripHtml(!empty($p['shortDescription']) ? $p['shortDescription'] : ($p['description'] ?? ''));
     $lead = ($about !== '' && mb_strtolower($about, 'UTF-8') !== mb_strtolower($name, 'UTF-8')) ? $about : "{$name} কিনুন " . SEO_SITE_NAME . ' থেকে।';
+    // Colour versions share one text: start with the product's own name so every page differs
+    if ($about !== '' && mb_stripos($about, $name, 0, 'UTF-8') === false) $lead = "{$name} – {$about}";
     $room = SEO_DESC_MAX - seoLen($tail) - 1;
     return seoClip($lead, max(60, $room)) . ' ' . $tail;
 }
@@ -253,6 +260,15 @@ function seoProductJsonLd($p, $productPath) {
         'itemCondition' => 'https://schema.org/NewCondition',
         'seller' => ['@type' => 'Organization', 'name' => SEO_SITE_NAME, 'url' => SEO_SITE_URL],
         'shippingDetails' => $shipping,
+        // Same as /refund-policy: report a problem within 24 hours, sent back by courier
+        'hasMerchantReturnPolicy' => [
+            '@type' => 'MerchantReturnPolicy',
+            'applicableCountry' => 'BD',
+            'returnPolicyCategory' => 'https://schema.org/MerchantReturnFiniteReturnWindow',
+            'merchantReturnDays' => 1,
+            'returnMethod' => 'https://schema.org/ReturnByMail',
+            'url' => SEO_SITE_URL . '/refund-policy',
+        ],
     ];
     $rating = (float)($p['rating'] ?? 0);
     $reviews = (int)($p['reviewCount'] ?? 0);

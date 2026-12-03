@@ -1,8 +1,10 @@
-// Incomplete orders are never deleted from the admin: they move to the archive with a reason,
-// so the customer's details stay on record for the next time they call or order.
+// Incomplete orders the admin sets aside move to the archive with a reason, so the customer's
+// details stay on record for the next time they call. Once the customer places an order,
+// their drafts are deleted for good (and so never get a reminder message).
 
-import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { deleteDoc, doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { normalizeBdPhone } from './courierDisplay';
 
 export type ArchiveReason = 'not_interested' | 'no_answer' | 'fake' | 'later' | 'ordered' | 'other';
 
@@ -90,4 +92,30 @@ export function followUpInfo(followUpAt: any, now = Date.now()): { label: string
       ? 'কাল'
       : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
   return { label: `${day} ${time}`, due: t <= now };
+}
+
+/** Deletes a draft for good. */
+export async function deleteIncomplete(id: string): Promise<void> {
+  await deleteDoc(doc(db, 'incomplete_orders', id));
+}
+
+/** Drafts last touched up to this long after an order still count as before it (two tabs, slow save). */
+const ORDER_MARGIN_MS = 10 * 60 * 1000;
+
+/**
+ * The order this customer placed after (or while) leaving this draft, if any: same phone number,
+ * placed no earlier than the draft was last changed. A draft started after the order is a new
+ * shopping visit and is kept.
+ */
+export function orderPlacedAfterDraft(inc: any, orderHistory: any[] = []): any | null {
+  const phone = normalizeBdPhone(String(inc?.phone || inc?.customerPhone || ''));
+  if (phone.length < 11) return null;
+  const changed = toMs(inc?.updatedAt) || toMs(inc?.createdAt);
+  for (const o of orderHistory || []) {
+    if (!o || o.deleted || o.isDeleted) continue;
+    if (normalizeBdPhone(String(o.customerPhone || o.phone || '')) !== phone) continue;
+    const placed = toMs(o.createdAt);
+    if (!changed || !placed || placed + ORDER_MARGIN_MS >= changed) return o;
+  }
+  return null;
 }

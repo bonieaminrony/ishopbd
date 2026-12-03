@@ -58,7 +58,7 @@ export default function DeliveryInfoModal(props: DeliveryInfoModalProps) {
                     <div className="space-y-3">
                       <div className="flex justify-between items-center bg-white/70 p-4 rounded-xl border border-white">
                         <span className="text-sm font-bold text-gray-700">Up to 1 KG</span>
-                        <span className="font-black text-secondary text-xl">৳80</span>
+                        <span className="font-black text-secondary text-xl">৳70</span>
                       </div>
                       <p className="text-xs font-bold text-blue-700 italic px-1 mt-1 leading-relaxed">
                         * Additional ৳20 will be added for each extra KG.
@@ -74,7 +74,7 @@ export default function DeliveryInfoModal(props: DeliveryInfoModalProps) {
                     <div className="space-y-4">
                       <div className="flex justify-between items-center bg-white/70 p-5 rounded-xl border border-white">
                         <span className="text-sm font-bold text-gray-700 leading-tight">Up to 1 KG</span>
-                        <span className="font-black text-secondary text-xl text-right ml-4">৳120</span>
+                        <span className="font-black text-secondary text-xl text-right ml-4">৳130</span>
                       </div>
                       <p className="text-xs font-bold text-amber-700 italic px-1 mt-1 leading-relaxed">
                         * Additional ৳20 will be added for each extra KG.

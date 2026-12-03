@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Archive, CalendarClock, History, RotateCcw, StickyNote, X } from 'lucide-react';
+import { Archive, CalendarClock, History, RotateCcw, StickyNote, Trash2, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { normalizeBdPhone } from '../../utils/courierDisplay';
 import {
+  deleteIncomplete,
   ARCHIVE_REASON_LABEL,
   ARCHIVE_REASONS,
   ArchiveReason,
@@ -372,12 +373,15 @@ export function RecordActions({
   onNote,
   onHistory,
   onArchive,
+  onDelete,
 }: {
   order: any;
   archived?: boolean;
   onNote: () => void;
   onHistory: () => void;
   onArchive?: () => void;
+  /** shows a "মুছুন" button that deletes the record for good, after asking */
+  onDelete?: () => void;
 }) {
   return (
     <div className="flex items-center gap-1.5 flex-wrap">
@@ -398,6 +402,25 @@ export function RecordActions({
           </button>
         )
       )}
+      {onDelete && (
+        <button type="button" onClick={onDelete} className={`${smallBtn} !text-red-500`} title="একেবারে মুছে ফেলুন">
+          <Trash2 size={13} /> মুছুন
+        </button>
+      )}
     </div>
   );
+}
+
+/** Asks, then deletes an incomplete order for good. */
+export async function deleteIncompleteWithConfirm(order: any): Promise<boolean> {
+  const name = order?.name && order.name !== 'অজ্ঞাত ক্রেতা' ? order.name : 'এই কাস্টমার';
+  if (!window.confirm(`${name}${order?.phone ? ` (${order.phone})` : ''}-এর এই ইনকমপ্লিট অর্ডারটা একেবারে মুছে ফেলবেন? পরে আর ফেরত আনা যাবে না, আর এতে কোনো রিমাইন্ডারও যাবে না।`)) return false;
+  try {
+    await deleteIncomplete(order.id);
+    toast.success('ইনকমপ্লিট অর্ডার মুছে ফেলা হয়েছে');
+    return true;
+  } catch (err: any) {
+    toast.error('মুছে ফেলা যায়নি: ' + (err?.message || ''));
+    return false;
+  }
 }

@@ -60,7 +60,11 @@ export function ProductProvider({ children }: { children: React.ReactNode }) {
     purgeLegacyCaches();
   }, []);
 
-  const [campaigns, setCampaigns] = useState<any[]>([]);
+  // Campaign pages get the campaigns inside the page from the server (no wait for Firestore)
+  const [campaigns, setCampaigns] = useState<any[]>(() => {
+    const initial = typeof window !== 'undefined' ? (window as any).__INITIAL_CAMPAIGNS__ : null;
+    return Array.isArray(initial) ? initial : [];
+  });
   const [activeCampaign, setActiveCampaign] = useState<any | null>(null);
   const [selectedColor, setSelectedColor] = useState<string>('all');
 

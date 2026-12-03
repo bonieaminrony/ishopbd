@@ -12,7 +12,8 @@ describe('normalizeTypedPhone', () => {
   it('caps a local number at 11 digits', () => {
     expect(normalizeTypedPhone('017123456789')).toBe('01712345678');
   });
-  it('keeps a partly typed +880 number', () => {
-    expect(normalizeTypedPhone('+8801')).toBe('8801');
+  it('drops the +88 of a partly typed number so all 11 digits fit', () => {
+    expect(normalizeTypedPhone('+8801')).toBe('01');
+    expect(normalizeTypedPhone('+88')).toBe('88');
   });
 });

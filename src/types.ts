@@ -43,6 +43,9 @@ export interface Product {
   isFlashSale?: boolean;
   flashSaleEndDate?: string;
   isFreeDelivery?: boolean;
+  /** "Order together, free delivery": partner products and the on/off switch */
+  freeDeliveryPartnerIds?: string[];
+  freeDeliveryPartnerEnabled?: boolean;
   smsName?: string;
   colors?: string[];
   description?: string;

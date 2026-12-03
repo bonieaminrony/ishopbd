@@ -38,7 +38,7 @@ describe('Product Structured Data (Google Merchant Listings)', () => {
       '@type': 'OfferShippingDetails',
       shippingRate: {
         '@type': 'MonetaryAmount',
-        value: 80,
+        value: 70,
         currency: 'BDT',
       },
       shippingDestination: {
@@ -80,9 +80,9 @@ describe('Product Structured Data (Google Merchant Listings)', () => {
 
   it('sets shippingRate to 0 for free delivery and scales for heavier products', () => {
     expect(computeOfferShippingRateBdt(true, 3)).toBe(0);
-    expect(computeOfferShippingRateBdt(false, 0)).toBe(80);
-    expect(computeOfferShippingRateBdt(false, 1)).toBe(80);
-    expect(computeOfferShippingRateBdt(false, 2.3)).toBe(120);
+    expect(computeOfferShippingRateBdt(false, 0)).toBe(70);
+    expect(computeOfferShippingRateBdt(false, 1)).toBe(70);
+    expect(computeOfferShippingRateBdt(false, 2.3)).toBe(110);
   });
 
   it('formats Firestore timestamps, Dates, and missing values safely for validFrom', () => {

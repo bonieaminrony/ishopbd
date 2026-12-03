@@ -27,36 +27,31 @@ export default defineConfig(({ mode }) => {
       hmr: process.env.DISABLE_HMR !== 'true',
     },
     build: {
+      // Old phone WebViews (the in-app browser of YouTube, Facebook, etc. on Android) can be far
+      // behind Chrome. Write the JavaScript so Chrome 64 / Safari 12 can still read it; otherwise
+      // the app never starts there and only the server-rendered page shows.
+      target: ['es2017', 'chrome64', 'safari12', 'firefox67', 'edge79'],
+      cssTarget: ['chrome87', 'safari14', 'firefox78', 'edge88'],
+      modulePreload: false,
       chunkSizeWarningLimit: 1000,
       rollupOptions: {
         output: {
           manualChunks(id) {
-            if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/')) {
-              return 'react-vendor';
-            }
             if (id.includes('node_modules/browser-image-compression') || id.includes('node_modules/html-to-image')) {
               return 'heavy-tools';
             }
-            if (id.includes('node_modules/firebase/storage') || id.includes('@firebase/storage')) {
-              return 'firebase-storage';
-            }
-            if (id.includes('node_modules/firebase/auth') || id.includes('@firebase/auth')) {
-              return 'firebase-auth';
-            }
-            if (id.includes('node_modules/firebase/firestore') || id.includes('@firebase/firestore')) {
-              return 'firebase-firestore';
-            }
             if (id.includes('node_modules/firebase/') || id.includes('@firebase/')) {
-              return 'firebase-app';
+              return 'firebase';
             }
-            if (id.includes('node_modules/lucide-react/')) {
-              return 'lucide-icons';
-            }
-            if (id.includes('node_modules/motion/') || id.includes('node_modules/react-hot-toast/')) {
-              return 'ui-vendor';
-            }
-            if (id.includes('node_modules/axios')) {
-              return 'utils-vendor';
+            if (
+              id.includes('node_modules/react/') ||
+              id.includes('node_modules/react-dom/') ||
+              id.includes('node_modules/lucide-react/') ||
+              id.includes('node_modules/motion/') ||
+              id.includes('node_modules/react-hot-toast/') ||
+              id.includes('node_modules/axios')
+            ) {
+              return 'vendor';
             }
           }
         }

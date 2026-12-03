@@ -13,9 +13,14 @@ import React, {
 import axios from 'axios';
 import ShopList from './components/ShopList';
 import { getPaymentInfo, paymentFields, PaymentUpdate } from "./utils/paymentStatus";
-import { archiveIncomplete } from "./utils/incompleteArchive";
+import { deleteIncomplete, orderPlacedAfterDraft } from "./utils/incompleteArchive";
 import { confirmAnotherOrder, rememberPlacedOrder } from "./utils/duplicateOrders";
 import { useAdminCoupons } from "./utils/adminCoupons";
+import { policyFromPath, policyPath } from "./utils/policies";
+import { OrderRejectedError, placeOrderOnServer } from "./utils/placeOrder";
+
+/** Reward points at checkout (1 point per ৳100 delivered, 1 point = ৳1 off). Off for now. */
+const REWARD_POINTS_ENABLED = false;
 import { orderPriceProblems } from "./utils/orderPriceCheck";
 import { lookupCoupon, checkCouponCode, couponApplies, couponDeliveryCharge, couponDiscount, couponLabel, currentCoupon, Coupon } from "./utils/coupons";
 import {
@@ -221,6 +226,10 @@ import { useUIContext } from './context/UIContext';
 import { useAuthContext } from './context/AuthContext';
 import { useCartContext } from "./context/CartContext";
 import { useProductContext } from "./context/ProductContext";
+import { typingBdPhone, toLocalBdMobile, BD_PHONE_ERROR } from "./utils/bdPhone";
+import { clearCampaignsServerCopy } from "./utils/campaign";
+import { setFreeDeliveryCatalog, freeDeliveryOfferNote, partnerIdsOf, partnerLinkUpdates } from "./utils/freeDeliveryPartners";
+import FreeDeliveryPartnerOffer from "./components/FreeDeliveryPartnerOffer";
 import { cleanLegacyDistrict } from './utils/orderDistrict';
 
 
@@ -275,8 +284,10 @@ function App() {
 
   const urlParams = new URLSearchParams(window.location.search);
   const { isQuotaExceeded, setIsQuotaExceeded, adminReplyingTo, setAdminReplyingTo, chatReplyingTo, setChatReplyingTo, isProfileOpen, setIsProfileOpen, profileTab, setProfileTab, activePolicy, setActivePolicy } = useUIContext();
-    const { showToast, setShowToast, cartItems, setCartItems, cartCount, checkoutItems, setCheckoutItems, isCheckoutOpen, setIsCheckoutOpen, checkoutName, setCheckoutName, checkoutPhone, setCheckoutPhone, checkoutPhoneFocused, setCheckoutPhoneFocused, checkoutDistrict, setCheckoutDistrict, checkoutAddress, setCheckoutAddress, checkoutNote, setCheckoutNote, paymentMethod, setPaymentMethod, availableRewardPoints, setAvailableRewardPoints, isApplyingRewardPoints, setIsApplyingRewardPoints, checkoutDistrictSearch, setCheckoutDistrictSearch, isCheckoutDistrictOpen, setIsCheckoutDistrictOpen, appliedCoupon, setAppliedCoupon, deliveryArea, setDeliveryArea, addToCartInternal, addToCart, updateQuantity, setQuantityDirect, removeItem, getProductPrice, getDeliveryCharge, calculateTotal, checkoutFirstName, setCheckoutFirstName, checkoutLastName, setCheckoutLastName, checkoutThana, setCheckoutThana, checkoutEmail, setCheckoutEmail } = useCartContext();
+    const { showToast, setShowToast, cartItems, setCartItems, cartCount, checkoutItems, setCheckoutItems, isCheckoutOpen, setIsCheckoutOpen, checkoutName, setCheckoutName, checkoutPhone, setCheckoutPhone, checkoutPhoneFocused, setCheckoutPhoneFocused, checkoutDistrict, setCheckoutDistrict, checkoutAddress, setCheckoutAddress, checkoutNote, setCheckoutNote, paymentMethod, setPaymentMethod, availableRewardPoints, setAvailableRewardPoints, isApplyingRewardPoints, setIsApplyingRewardPoints, checkoutDistrictSearch, setCheckoutDistrictSearch, isCheckoutDistrictOpen, setIsCheckoutDistrictOpen, appliedCoupon, setAppliedCoupon, deliveryArea, setDeliveryArea, addToCartInternal, addToCart, addToCheckout, updateQuantity, setQuantityDirect, removeItem, getProductPrice, getDeliveryCharge, calculateTotal, checkoutFirstName, setCheckoutFirstName, checkoutLastName, setCheckoutLastName, checkoutThana, setCheckoutThana, checkoutEmail, setCheckoutEmail } = useCartContext();
         const { activeCampaign, setActiveCampaign, campaigns, setCampaigns, selectedColor, setSelectedColor, categories, setCategories, products, setProducts, searchQuery, setSearchQuery, searchInput, setSearchInput, selectedCategory, setSelectedCategory, isTrendingFilterActive, setIsTrendingFilterActive, selectedBrand, setSelectedBrand, minPrice, setMinPrice, maxPrice, setMaxPrice, sortBy, setSortBy, trendingIndices, setTrendingIndices, activeTrendingSlot, setActiveTrendingSlot, selectedProduct, setSelectedProduct, isProductDetailsOpen, setIsProductDetailsOpen, flashSaleProducts, relatedProducts, filteredProducts, featuredProducts, newArrivals, brands, selectedSubcategory, setSelectedSubcategory, aiSearchProductIds, setAiSearchProductIds, isAiSearching, setIsAiSearching } = useProductContext();
+  // Latest products for the "order together, free delivery" offer (filled during render so it is ready at once)
+  useMemo(() => setFreeDeliveryCatalog(products), [products]);
 
     const [inlineOrderDistrict, setInlineOrderDistrict] = useState("");
 
@@ -291,6 +302,8 @@ function App() {
     const [inlineOrderPhone, setInlineOrderPhone] = useState("");
 
     const [inlineOrderNote, setInlineOrderNote] = useState("");
+    // Free-delivery partner products added in the product page order form (one each)
+    const [inlinePartnerLines, setInlinePartnerLines] = useState<any[]>([]);
 
     const [isInlineOrderProcessing, setIsInlineOrderProcessing] = useState(false);
 
@@ -602,7 +615,8 @@ function App() {
           return;
         }
 
-        const customerPhone = (checkoutPhone || "").trim();
+        // One spelling for every order: 01XXXXXXXXX (also from +88..., Bengali digits, spaces)
+        const customerPhone = toLocalBdMobile(checkoutPhone);
         const address = (checkoutAddress || "").trim();
         const firstName = (checkoutFirstName || checkoutName || "").trim();
         const thana = (checkoutThana || "").trim();
@@ -616,8 +630,8 @@ function App() {
           toast.error("Address is required!");
           return;
         }
-        if (!customerPhone || customerPhone.length < 11) {
-          toast.error("Please enter a valid mobile number (at least 11 digits)!");
+        if (!customerPhone) {
+          toast.error(BD_PHONE_ERROR);
           return;
         }
         // Same number ordered a little while ago on this device: ask before a second order
@@ -648,7 +662,7 @@ function App() {
         const liveCoupon = currentCoupon(couponPool, appliedProductCoupon);
         const couponCut = couponDiscount(checkoutItems, liveCoupon, (it: any) => getProductPrice(it.product, it.quantity));
         // Reward points: 1 point = ৳1, never more than what the products cost after the coupon
-        const pointsDiscount = isApplyingRewardPoints ? Math.max(0, Math.min(availableRewardPoints, subtotal - couponCut)) : 0;
+        const pointsDiscount = REWARD_POINTS_ENABLED && isApplyingRewardPoints ? Math.max(0, Math.min(availableRewardPoints, subtotal - couponCut)) : 0;
         const deliveryCharge = couponDeliveryCharge(normalDeliveryCharge, liveCoupon, checkoutItems);
         const couponUsed = Boolean(liveCoupon) && (couponCut > 0 || deliveryCharge < normalDeliveryCharge);
         const totalAmount = subtotal + deliveryCharge - pointsDiscount - couponCut;
@@ -667,6 +681,7 @@ function App() {
           ...(couponUsed && liveCoupon ? { discount: couponCut, couponCode: liveCoupon.code, couponPercent: liveCoupon.percent || 0, couponOffer: couponLabel(liveCoupon), couponDeliverySaving: normalDeliveryCharge - deliveryCharge } : {}),
           subtotal,
           isPreOrder,
+          ...(freeDeliveryOfferNote(checkoutItems) ? { freeDeliveryOffer: freeDeliveryOfferNote(checkoutItems) } : {}),
           items: checkoutItems.map((item) => {
             const itemColor = (item.color && item.color !== "N/A") ? item.color : undefined;
             const itemSize = (item.size && item.size !== "N/A") ? item.size : undefined;
@@ -713,7 +728,11 @@ function App() {
         try {
           // Stock is taken by the stock ledger in the admin panel (customers cannot write products).
           await persistCustomerOrderSafely({
-            writeOrder: () => setDoc(doc(db, "orders", orderId), newOrder),
+            // The server checks the prices and saves it; the old direct save only if the server cannot be reached
+            writeOrder: async () => {
+              const savedId = await placeOrderOnServer(orderId, newOrder, () => user?.getIdToken?.() ?? Promise.resolve(null));
+              if (!savedId) await setDoc(doc(db, "orders", orderId), newOrder);
+            },
             canClientUpdateStock: false,
           });
           rememberPlacedOrder(customerPhone, orderId);
@@ -804,6 +823,10 @@ function App() {
           console.error("Order error:", error);
           isOrderProcessingRef.current = false;
           setIsOrderProcessing(false);
+          if (error instanceof OrderRejectedError) {
+            toast.error(error.message, { duration: 8000 });
+            return;
+          }
           
           try {
             handleFirestoreError(error, OperationType.WRITE, `orders/${orderId}`);
@@ -827,8 +850,9 @@ function App() {
           if (el) { el.scrollIntoView({ behavior: "smooth", block: "center" }); el.focus(); el.classList.add("border-red-500", "ring-2", "ring-red-500"); setTimeout(() => el.classList.remove("border-red-500", "ring-2", "ring-red-500"), 3000); }
           return;
         }
-        if (!inlineOrderPhone || inlineOrderPhone.trim().length < 11) {
-          toast.error("সঠিক ফোন নাম্বার দিন (কমপক্ষে ১১ ডিজিট)!");
+        const inlinePhone = toLocalBdMobile(inlineOrderPhone);
+        if (!inlinePhone) {
+          toast.error(BD_PHONE_ERROR);
           const el = document.getElementById("inline-phone-input");
           if (el) { el.scrollIntoView({ behavior: "smooth", block: "center" }); el.focus(); el.classList.add("border-red-500", "ring-2", "ring-red-500"); setTimeout(() => el.classList.remove("border-red-500", "ring-2", "ring-red-500"), 3000); }
           return;
@@ -840,7 +864,7 @@ function App() {
           return;
         }
 
-        if (!confirmAnotherOrder(inlineOrderPhone)) return;
+        if (!confirmAnotherOrder(inlinePhone)) return;
 
         isInlineOrderProcessingRef.current = true;
         setIsInlineOrderProcessing(true);
@@ -863,13 +887,17 @@ function App() {
           const inlineLine = [{ product: selectedProduct, quantity: tempSelectedQty }];
           const inlineCoupon = currentCoupon(couponPool, appliedProductCoupon);
           const inlineCouponCut = couponDiscount(inlineLine, inlineCoupon, () => finalPrice);
-          const inlineNormalDelivery = getDeliveryCharge([{product: selectedProduct, quantity: tempSelectedQty, color: tempSelectedColor, size: tempSelectedSize}], inlineOrderArea, null);
+          // Partner products added for free delivery (still in stock and still a live pair)
+          const inlinePartners = inlinePartnerLines.filter((l: any) => l?.product && l.product.id !== selectedProduct.id);
+          const inlineAllLines = [{product: selectedProduct, quantity: tempSelectedQty, color: tempSelectedColor, size: tempSelectedSize}, ...inlinePartners];
+          const inlinePartnerSubtotal = inlinePartners.reduce((sum: number, l: any) => sum + getProductPrice(l.product, l.quantity || 1) * (l.quantity || 1), 0);
+          const inlineNormalDelivery = getDeliveryCharge(inlineAllLines, inlineOrderArea, null);
           const inlineDelivery = couponDeliveryCharge(inlineNormalDelivery, inlineCoupon, inlineLine);
           const inlineCouponUsed = Boolean(inlineCoupon) && (inlineCouponCut > 0 || inlineDelivery < inlineNormalDelivery);
           const orderData = {
             orderId: `ORD${Date.now()}`,
             customerName: inlineOrderName,
-            customerPhone: inlineOrderPhone,
+            customerPhone: inlinePhone,
             address: finalAddress,
             deliveryArea: inlineOrderArea,
             note: inlineOrderNote,
@@ -881,13 +909,21 @@ function App() {
               size: tempSelectedSize,
               price: finalPrice,
               wholesaleSizeQty: wholesaleSizeQty
-            }],
-            subtotal: finalPrice * tempSelectedQty,
+            }, ...inlinePartners.map((l: any) => ({
+              product: l.product,
+              smsName: (l.product?.smsName || '').trim(),
+              quantity: l.quantity || 1,
+              color: l.color,
+              size: l.size,
+              price: getProductPrice(l.product, l.quantity || 1),
+            }))],
+            subtotal: finalPrice * tempSelectedQty + inlinePartnerSubtotal,
             deliveryCharge: inlineDelivery,
+            ...(freeDeliveryOfferNote(inlineAllLines) ? { freeDeliveryOffer: freeDeliveryOfferNote(inlineAllLines) } : {}),
             // The product-page form has no reward points switch, so it never spends points
             pointsDiscount: 0,
             pointsUsed: 0,
-            total: (finalPrice * tempSelectedQty) + inlineDelivery - inlineCouponCut,
+            total: (finalPrice * tempSelectedQty) + inlinePartnerSubtotal + inlineDelivery - inlineCouponCut,
             ...(inlineCouponUsed && inlineCoupon ? { discount: inlineCouponCut, couponCode: inlineCoupon.code, couponPercent: inlineCoupon.percent || 0, couponOffer: couponLabel(inlineCoupon), couponDeliverySaving: inlineNormalDelivery - inlineDelivery } : {}),
             status: 'pending',
             createdAt: serverTimestamp(),
@@ -902,7 +938,10 @@ function App() {
 
           // Stock is taken by the stock ledger in the admin panel (customers cannot write products).
           await persistCustomerOrderSafely({
-            writeOrder: () => setDoc(doc(db, "orders", orderData.orderId), orderData),
+            writeOrder: async () => {
+              const savedId = await placeOrderOnServer(orderData.orderId, orderData, () => user?.getIdToken?.() ?? Promise.resolve(null));
+              if (!savedId) await setDoc(doc(db, "orders", orderData.orderId), orderData);
+            },
             canClientUpdateStock: false,
           });
           rememberPlacedOrder(orderData.customerPhone, orderData.orderId);
@@ -964,10 +1003,15 @@ function App() {
           setInlineOrderPhone("");
           setInlineOrderAddress("");
           setInlineOrderNote("");
+          setInlinePartnerLines([]);
           
           setIsProductDetailsOpen(false);
         } catch (error) {
           console.error('Error placing order:', error);
+          if (error instanceof OrderRejectedError) {
+            toast.error(error.message, { duration: 8000 });
+            return;
+          }
           const msg = error instanceof Error ? error.message : "অজানা ত্রুটি";
           alert('অর্ডার প্লেস করতে সমস্যা হয়েছে: ' + msg + '\n(সার্ভার লিমিট শেষ হয়ে থাকলে কিছুক্ষণ পর চেষ্টা করুন)');
         } finally {
@@ -1266,6 +1310,24 @@ function App() {
   useEffect(() => {
     setCurrentPage(1);
   }, [selectedCategory, searchQuery, activeCampaign, isTrendingFilterActive]);
+  // Policy pages have their own addresses (/about, /privacy-policy, /refund-policy, /terms):
+  // opening one shows it in the address bar, and such an address opens it.
+  useEffect(() => {
+    const fromUrl = policyFromPath(window.location.pathname);
+    if (fromUrl) setActivePolicy(fromUrl);
+    const onPop = () => setActivePolicy(policyFromPath(window.location.pathname));
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  const prevPolicyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const onPath = policyFromPath(window.location.pathname);
+    if (activePolicy && onPath !== activePolicy) window.history.pushState({ policy: activePolicy }, "", policyPath(activePolicy as any));
+    // Closed by the person (not on first load, when the policy is still being opened)
+    else if (!activePolicy && prevPolicyRef.current && onPath) window.history.pushState({}, "", "/");
+    prevPolicyRef.current = activePolicy;
+  }, [activePolicy]);
+
   // Choosing a category or searching leaves the campaign.
   useEffect(() => {
     if (!activeCampaign) return;
@@ -1423,6 +1485,8 @@ function App() {
   const [landingPhone, setLandingPhone] = useState("");
   const [landingAddress, setLandingAddress] = useState("");
   const [landingPackageIndex, setLandingPackageIndex] = useState(0);
+  // Free-delivery partner products added in the landing page order form (one each)
+  const [landingPartnerLines, setLandingPartnerLines] = useState<any[]>([]);
   const [landingDistrict, setLandingDistrict] = useState("");
   const [landingThana, setLandingThana] = useState("");
   const [isLandingDistrictOpen, setIsLandingDistrictOpen] = useState(false);
@@ -1437,6 +1501,9 @@ function App() {
     if (!landingProductId || products.length === 0) return null;
     return products.find(p => p.id === landingProductId && !p.deleted) || null;
   }, [landingProductId, products]);
+  // A different product page / landing page starts without partner products
+  useEffect(() => { setInlinePartnerLines([]); }, [selectedProduct?.id]);
+  useEffect(() => { setLandingPartnerLines([]); }, [landingProduct?.id]);
   
   const liveSearchResults = useMemo(() => {
     if (!searchInput.trim() || products.length === 0) return [];
@@ -1457,6 +1524,13 @@ function App() {
   // Reward Points State
   const [checkingRewardPoints, setCheckingRewardPoints] = useState(false);
   const calculateRewardPoints = async (phone: string) => {
+    // Reward points are switched off for now (owner's decision): no points are shown or spent.
+    // To switch them back on, set REWARD_POINTS_ENABLED to true.
+    if (!REWARD_POINTS_ENABLED) {
+      setAvailableRewardPoints(0);
+      setIsApplyingRewardPoints(false);
+      return;
+    }
     if (!phone || phone.trim().length < 11) {
       setAvailableRewardPoints(0);
       return;
@@ -2345,22 +2419,22 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
   const [sizeValError, setSizeValError] = useState(false);
   useEffect(() => {
     if (userProfile) {
-      if (userProfile.phone && !checkoutPhone) setCheckoutPhone(userProfile.phone);
+      if (userProfile.phone && !checkoutPhone) setCheckoutPhone(typingBdPhone(userProfile.phone));
       if ((userProfile.displayName || userProfile.name) && !checkoutName) setCheckoutName(userProfile.displayName || userProfile.name);
       if (userProfile.address && !checkoutAddress) setCheckoutAddress(userProfile.address);
       if (userProfile.district && !checkoutDistrict) setCheckoutDistrict(userProfile.district);
       if (userProfile.thana && !checkoutThana) setCheckoutThana(userProfile.thana);
-      if (userProfile.phone && !inlineOrderPhone) setInlineOrderPhone(userProfile.phone);
+      if (userProfile.phone && !inlineOrderPhone) setInlineOrderPhone(typingBdPhone(userProfile.phone));
       if ((userProfile.displayName || userProfile.name) && !inlineOrderName) setInlineOrderName(userProfile.displayName || userProfile.name);
       if (userProfile.address && !inlineOrderAddress) setInlineOrderAddress(userProfile.address);
     } else if (savedProfiles && savedProfiles.length > 0) {
       const p = savedProfiles[0];
-      if (p.phone && !checkoutPhone) setCheckoutPhone(p.phone);
+      if (p.phone && !checkoutPhone) setCheckoutPhone(typingBdPhone(p.phone));
       if (p.name && !checkoutName) setCheckoutName(p.name);
       if (p.address && !checkoutAddress) setCheckoutAddress(p.address);
       if (p.district && !checkoutDistrict) setCheckoutDistrict(p.district);
       if (p.thana && !checkoutThana) setCheckoutThana(p.thana);
-      if (p.phone && !inlineOrderPhone) setInlineOrderPhone(p.phone);
+      if (p.phone && !inlineOrderPhone) setInlineOrderPhone(typingBdPhone(p.phone));
       if (p.name && !inlineOrderName) setInlineOrderName(p.name);
       if (p.address && !inlineOrderAddress) setInlineOrderAddress(p.address);
     }
@@ -3128,15 +3202,29 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
       // A campaign link (e.g. from an ad) needs the campaign straight away; everyone else can wait.
       const isCampaignLink =
         window.location.pathname.startsWith("/campaign/") || new URLSearchParams(window.location.search).has("campaign");
-      const timer = setTimeout(() => {
+      // Already in the page (server put it there for campaign links)
+      if (Array.isArray((window as any).__INITIAL_CAMPAIGNS__)) return;
+      let cancelled = false;
+      const fromFirestore = () =>
         getDocs(collection(db, "campaigns")).then(snapshot => {
+          if (cancelled) return;
           const data = snapshot.docs.map((d) => ({ ...d.data(), id: d.id }) as Campaign);
           setCampaigns(data);
         }).catch(err => {
           handleFirestoreError(err, OperationType.GET, "campaigns");
         });
+      const timer = setTimeout(() => {
+        // The site's own server answers in a fraction of the time a Firestore connection takes
+        fetch("/api/campaigns", { headers: { Accept: "application/json" } })
+          .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`campaigns ${r.status}`))))
+          .then((data) => {
+            if (cancelled) return;
+            if (!Array.isArray(data)) throw new Error("campaigns: bad answer");
+            setCampaigns(data as Campaign[]);
+          })
+          .catch(() => { if (!cancelled) fromFirestore(); });
       }, isCampaignLink ? 0 : 2500);
-      return () => clearTimeout(timer);
+      return () => { cancelled = true; clearTimeout(timer); };
     }
     const unsubCampaigns = onSnapshot(collection(db, "campaigns"), (snapshot) => {
       const data = snapshot.docs.map((d) => ({ ...d.data(), id: d.id }) as Campaign);
@@ -3558,6 +3646,8 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
       if (categories.length === 0 && getCategorySlugsFromLocation(path, window.location.search)) return;
       // Same for a campaign link while campaigns are still loading.
       if (!activeCampaign && campaigns.length === 0 && (path.startsWith("/campaign/") || window.location.search.includes("campaign="))) return;
+      // A policy page (/about, /refund-policy ...) keeps its own address
+      if (policyFromPath(path)) return;
       // User is on Home page
       if (path !== "/" || window.location.search.length > 0) {
         window.history.pushState({}, "", "/");
@@ -4193,6 +4283,8 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
       const oneHourAgo = Date.now() - (60 * 60 * 1000);
       
       for (const cart of incompleteOrders) {
+        // Never remind: drafts in the archive, or of a customer who has ordered since (those are deleted)
+        if (cart.archived === true || orderPlacedAfterDraft(cart, orderHistory)) continue;
         if (!cart.smsSent && cart.updatedAt?.toMillis && cart.updatedAt.toMillis() < oneHourAgo && cart.phone && cart.phone.length >= 11) {
           try {
             // First mark it as sent so we don't send multiple times
@@ -4255,7 +4347,7 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
     };
     const intervalId = setInterval(checkAbandonedCarts, 5 * 60 * 1000); // Check every 5 minutes
     return () => clearInterval(intervalId);
-  }, [incompleteOrders, isAdmin, siteConfig?.isReminderSmsEnabled]);
+  }, [incompleteOrders, orderHistory, isAdmin, siteConfig?.isReminderSmsEnabled]);
   const handleSyncMockData = async () => {
     if (!isAdminVerified || isQuotaExceeded) return;
     if (!confirm("আমরা ক? নিশ্চিত?")) return;
@@ -4375,7 +4467,13 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
           subtitleSize: editingBanner.subtitleSize || "text-sm md:text-base",
           updatedAt: new Date().toISOString(),
         };
-        await updateDoc(doc(db, "banners", editingBanner.id), updatedObj);
+        // A picture shown through /api/embedded-image.php is only a link to the stored picture:
+        // never write the link back over the picture itself
+        const isEmbeddedLink = (v: any) => typeof v === "string" && v.startsWith("/api/embedded-image.php");
+        const toSave: any = { ...updatedObj };
+        if (isEmbeddedLink(toSave.image)) delete toSave.image;
+        if (isEmbeddedLink(toSave.mobileImage)) delete toSave.mobileImage;
+        await updateDoc(doc(db, "banners", editingBanner.id), toSave);
         updatedBanners = activeBanners.map(b => b.id === editingBanner.id ? { ...b, ...updatedObj } : b);
         alert("ব্যানার আপডেট হয়েছে!");
       } else {
@@ -4734,6 +4832,7 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
     if (!confirm("এই ক্যাম্পেইনটি মুছে ফেলবেন? লিংকটি আর কাজ করবে না।")) return;
     try {
       await deleteDoc(doc(db, "campaigns", id));
+      clearCampaignsServerCopy();
       toast.success("Campaign deleted");
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `campaigns/${id}`);
@@ -4753,6 +4852,7 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
       } else {
         await addDoc(collection(db, "campaigns"), { ...data, createdAt: new Date().toISOString() });
       }
+      clearCampaignsServerCopy();
       const link = campaignLink(data.slug);
       let copied = false;
       try {
@@ -4855,9 +4955,45 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
     }
   };
 
+  /** Writes the free-delivery partner link on the other products too (both directions). */
+  const syncFreeDeliveryPartners = async (savedId: string, data: any): Promise<Record<string, any>> => {
+    const patches: Record<string, any> = {};
+    const updates = partnerLinkUpdates(savedId, data.freeDeliveryPartnerIds || [], !!data.freeDeliveryPartnerEnabled, products)
+      .filter((u) => u.id !== savedId);
+    for (const u of updates) {
+      const { id, ...fields } = u;
+      try {
+        await updateDoc(doc(db, "products", id), fields);
+        patches[id] = fields;
+      } catch (err) {
+        console.warn("Could not update the partner product", id, err);
+        toast.error("পার্টনার প্রোডাক্টে লিংক সেভ হয়নি। আবার সেভ করুন।");
+      }
+    }
+    return patches;
+  };
+
   const saveProduct = async (e: FormEvent) => {
     e.preventDefault();
     // Validation
+    // Colour photos shown through /api/embedded-image.php are only links to the stored photo:
+    // put the stored photo back before saving so the link never replaces it
+    let variantsToSave: any[] = editingProduct?.variants || [];
+    const embeddedVariantIndex = (v: any): number | null => {
+      const m = typeof v?.image === "string" ? v.image.match(/^\/api\/embedded-image\.php\?.*[?&]f=variant-(\d+)/) : null;
+      return m ? Number(m[1]) : null;
+    };
+    if (editingProduct?.id && variantsToSave.some((v: any) => embeddedVariantIndex(v) !== null)) {
+      try {
+        const stored = (await getDoc(doc(db, "products", editingProduct.id))).data()?.variants || [];
+        variantsToSave = variantsToSave.map((v: any) => {
+          const n = embeddedVariantIndex(v);
+          return n !== null && stored[n]?.image ? { ...v, image: stored[n].image } : v;
+        });
+      } catch (err) {
+        console.warn("Could not read the stored colour photos", err);
+      }
+    }
     const primaryImage = editingProduct?.image || editingProduct?.images?.[0] || editingProduct?.variants?.[0]?.image || "";
     const errors: Record<string, boolean> = {};
     if (!editingProduct?.name) errors.name = true;
@@ -4920,7 +5056,7 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
         features: editingProduct.features || "",
         specifications: editingProduct.specifications || [],
         images: editingProduct.images || [],
-        variants: editingProduct.variants || [],
+        variants: variantsToSave,
         wholesaleTiers: editingProduct.wholesaleTiers || [],
         weight: Number(editingProduct.weight || 0),
         unit: editingProduct.unit || "piece",
@@ -4939,6 +5075,14 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
         deliveryCharge: (editingProduct.deliveryCharge !== undefined && editingProduct.deliveryCharge !== null && editingProduct.deliveryCharge !== '' && !isNaN(Number(editingProduct.deliveryCharge)))
           ? Math.max(0, Number(editingProduct.deliveryCharge))
           : null,
+        // "Order together, free delivery" partners (a link made from the other product counts too
+        // unless the admin changed the list here)
+        freeDeliveryPartnerIds: (() => {
+          const own = (Array.isArray(editingProduct.freeDeliveryPartnerIds) ? editingProduct.freeDeliveryPartnerIds : []).map(String);
+          const reverse = editingProduct._partnersEdited || !editingProduct.id ? [] : products.filter((p: any) => partnerIdsOf(p).includes(String(editingProduct.id))).map((p: any) => String(p.id));
+          return Array.from(new Set([...own, ...reverse])).filter((id) => id && id !== editingProduct.id && products.some((p: any) => p.id === id && !p.deleted));
+        })(),
+        freeDeliveryPartnerEnabled: !!editingProduct.freeDeliveryPartnerEnabled,
         isComingSoon: !!editingProduct.isComingSoon,
         isFlashSale: !!editingProduct.isFlashSale,
         isPublished: editingProduct.isPublished !== false,
@@ -4978,11 +5122,12 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
           console.warn("Could not verify stored product photos before saving", photoErr);
         }
         await updateDoc(doc(db, "products", editingProduct.id), productData);
+        const partnerPatches = await syncFreeDeliveryPartners(editingProduct.id, productData);
         await touchProductsTimestamp();
         
         // Optimistic Update for Quota issues
         const updatedProducts = products.map(p => 
-          p.id === editingProduct.id ? { ...productData, id: p.id } as Product : p
+          p.id === editingProduct.id ? { ...productData, id: p.id } as Product : partnerPatches[p.id] ? { ...p, ...partnerPatches[p.id] } as Product : p
         );
         setProducts(updatedProducts);
         saveProductsToCache(updatedProducts, siteConfig?.productsUpdatedAt);
@@ -4991,10 +5136,11 @@ const maps: any = { "Charger Fan": { bn: "চার্জার ফ্যান"
         alert("Product update successful!");
       } else {
         const docRef = await addDoc(collection(db, "products"), productData);
+        const partnerPatches = await syncFreeDeliveryPartners(docRef.id, productData);
         await touchProductsTimestamp();
         
         // Optimistic Update for Quota issues
-        const newProducts = [{ ...productData, id: docRef.id } as Product, ...products];
+        const newProducts = [{ ...productData, id: docRef.id } as Product, ...products.map(p => partnerPatches[p.id] ? { ...p, ...partnerPatches[p.id] } as Product : p)];
         setProducts(newProducts);
         saveProductsToCache(newProducts, siteConfig?.productsUpdatedAt);
         setEditingProduct(null);
@@ -6835,7 +6981,7 @@ let message = `আসসালামু আলাইকুম, আমি ${shopN
       return;
     }
     
-    const phone = landingPhone.trim();
+    const phone = toLocalBdMobile(landingPhone);
     const name = landingName.trim();
     const address = landingAddress.trim();
     
@@ -6843,8 +6989,8 @@ let message = `আসসালামু আলাইকুম, আমি ${shopN
       toast.error("Please enter your name.");
       return;
     }
-    if (!phone || phone.length < 11) {
-      toast.error("Please enter a valid 11-digit mobile number.");
+    if (!phone) {
+      toast.error(BD_PHONE_ERROR);
       return;
     }
     if (!landingDistrict) {
@@ -6868,7 +7014,11 @@ let message = `আসসালামু আলাইকুম, আমি ${shopN
     try {
       const orderId = "ORD-" + Date.now().toString().slice(-6) + Math.floor(100 + Math.random() * 900);
       const landingLine = [{ product: landingProduct, quantity: 1 }];
-      const normalLandingDelivery = getDeliveryCharge(landingLine, landingArea, null);
+      // Partner products added for free delivery
+      const landingPartners = landingPartnerLines.filter((l: any) => l?.product && l.product.id !== landingProduct.id);
+      const landingAllLines = [...landingLine, ...landingPartners];
+      const landingPartnerSubtotal = landingPartners.reduce((sum: number, l: any) => sum + getProductPrice(l.product, l.quantity || 1) * (l.quantity || 1), 0);
+      const normalLandingDelivery = getDeliveryCharge(landingAllLines, landingArea, null);
       const lCfg = (landingProduct as any).landingConfig || {};
       const lPackages = lCfg.packages || [];
       let subtotal = lCfg.priceOverride ? Number(lCfg.priceOverride) : Number(landingProduct.price || 0);
@@ -6885,7 +7035,7 @@ let message = `আসসালামু আলাইকুম, আমি ${shopN
       const landingCouponCut = couponDiscount(landingLine, landingCoupon, () => subtotal);
       const deliveryCharge = couponDeliveryCharge(normalLandingDelivery, landingCoupon, landingLine);
       const landingCouponUsed = Boolean(landingCoupon) && (landingCouponCut > 0 || deliveryCharge < normalLandingDelivery);
-      const total = subtotal + deliveryCharge - landingCouponCut;
+      const total = subtotal + landingPartnerSubtotal + deliveryCharge - landingCouponCut;
       const finalAddress = `${address}, ${landingThana}, ${landingDistrict}`;
       const orderData = {
         orderId,
@@ -6899,8 +7049,9 @@ let message = `আসসালামু আলাইকুম, আমি ${shopN
         codAmount: total,
         deliveryCharge,
         deliveryArea: landingArea,
-        subtotal,
+        subtotal: subtotal + landingPartnerSubtotal,
         total,
+        ...(freeDeliveryOfferNote(landingAllLines) ? { freeDeliveryOffer: freeDeliveryOfferNote(landingAllLines) } : {}),
         ...(landingCouponUsed && landingCoupon ? { discount: landingCouponCut, couponCode: landingCoupon.code, couponPercent: landingCoupon.percent || 0, couponOffer: couponLabel(landingCoupon), couponDeliverySaving: normalLandingDelivery - deliveryCharge } : {}),
         status: "pending",
         createdAt: serverTimestamp(),
@@ -6916,7 +7067,21 @@ let message = `আসসালামু আলাইকুম, আমি ${shopN
             },
             smsName: (landingProduct.smsName || '').trim(),
             quantity: 1
-          }
+          },
+          ...landingPartners.map((l: any) => ({
+            product: {
+              id: l.product.id,
+              name: l.product.name,
+              smsName: (l.product.smsName || '').trim(),
+              price: getProductPrice(l.product, l.quantity || 1),
+              image: orderImageRef(l.product.id, l.product.image)
+            },
+            smsName: (l.product.smsName || '').trim(),
+            quantity: l.quantity || 1,
+            ...(l.color ? { color: l.color } : {}),
+            ...(l.size ? { size: l.size } : {}),
+            price: getProductPrice(l.product, l.quantity || 1),
+          }))
         ],
         customerEmail: user?.email || "",
         district: landingDistrict,
@@ -6925,7 +7090,9 @@ let message = `আসসালামু আলাইকুম, আমি ${shopN
         trackingSignals: getOrderTrackingSignals(),
         purchaseTracked: false,
       };
-      const docRef = await addDoc(collection(db, "orders"), orderData);
+      // The server checks the prices and saves it; the old direct save only if the server cannot be reached
+      const savedLandingId = await placeOrderOnServer(null, orderData, () => user?.getIdToken?.() ?? Promise.resolve(null));
+      const docRef = savedLandingId ? { id: savedLandingId } : await addDoc(collection(db, "orders"), orderData);
       notifyAdminsOnNewOrder(docRef.id, total);
       rememberPlacedOrder(phone, orderId);
       setAppliedProductCoupon(null);
@@ -6944,15 +7111,28 @@ let message = `আসসালামু আলাইকুম, আমি ${shopN
             category: landingProduct.category,
             brand: landingProduct.brand,
           },
+          ...landingPartners.map((l: any) => ({
+            id: l.product.id,
+            name: l.product.name,
+            price: getProductPrice(l.product, l.quantity || 1),
+            quantity: l.quantity || 1,
+            category: l.product.category,
+            brand: l.product.brand,
+          })),
         ];
-        trackInitiateCheckout(landingItems, subtotal);
+        trackInitiateCheckout(landingItems, subtotal + landingPartnerSubtotal);
 
       } catch {}
       
       // Send automated confirmation SMS to customer's phone
       try {
-        const directSms = (landingProduct.smsName || '').trim();
-        const productNames = directSms ? directSms : ((landingProduct.name || '').trim().length > 25 ? (landingProduct.name || '').trim().substring(0, 25) + '...' : (landingProduct.name || '').trim());
+        const smsLabel = (p: any) => {
+          const direct = (p?.smsName || '').trim();
+          if (direct) return direct;
+          const full = (p?.name || '').trim();
+          return full.length > 25 ? full.substring(0, 25) + '...' : full;
+        };
+        const productNames = [landingProduct, ...landingPartners.map((l: any) => l.product)].map(smsLabel).filter(Boolean).join(', ');
         const message = `প্রিয় গ্রাহক, আপনার অর্ডারটি সফল হয়েছে\n${productNames}\nঅর্ডার নাম্বার: #${String(orderId).slice(-6).toUpperCase()}\nমোট বিল: ৳${total}\nনতুন পণ্য অর্ডার করতে ভিজিট করুন: www.ishopbd.com ধন্যবাদ!`;
         fetch("/api/send-sms", {
           method: "POST",
@@ -6997,11 +7177,13 @@ let message = `আসসালামু আলাইকুম, আমি ${shopN
       setLandingThana("");
       setLandingDistrictSearch("");
       setLandingThanaSearch("");
+      setLandingPartnerLines([]);
       
       toast.success("Your order has been completed successfully!");
     } catch (err: any) {
       console.error("Landing page checkout failed", err);
-      toast.error("Problem completing order: " + (err.message || String(err)));
+      if (err instanceof OrderRejectedError) toast.error(err.message, { duration: 8000 });
+      else toast.error("Problem completing order: " + (err.message || String(err)));
     } finally {
       setIsLandingSubmitting(false);
     }
@@ -7030,19 +7212,19 @@ let message = `আসসালামু আলাইকুম, আমি ${shopN
   };
   const selectSavedProfile = (profile: any, type: 'inline' | 'checkout' | 'landing') => {
     if (type === 'inline') {
-      setInlineOrderPhone(profile.phone);
+      setInlineOrderPhone(typingBdPhone(profile.phone));
       if (profile.name) setInlineOrderName(profile.name);
       if (profile.district) setInlineOrderDistrict(profile.district);
       if (profile.thana) setInlineOrderThana(profile.thana);
       if (profile.address) setInlineOrderAddress(profile.address);
       if (profile.area) setInlineOrderArea(profile.area);
     } else if (type === 'checkout') {
-      setCheckoutPhone(profile.phone);
+      setCheckoutPhone(typingBdPhone(profile.phone));
       if (profile.name) setCheckoutName(profile.name);
       if (profile.address) setCheckoutAddress(profile.address);
       if (profile.area) setDeliveryArea(profile.area);
     } else {
-      setLandingPhone(profile.phone);
+      setLandingPhone(typingBdPhone(profile.phone));
       if (profile.name) setLandingName(profile.name);
       if (profile.district) setLandingDistrict(profile.district);
       if (profile.thana) setLandingThana(profile.thana);
@@ -7366,8 +7548,8 @@ const handleSaveQuickEdit = async () => {
       await setDoc(doc(db, "orders", orderId), newOrder);
 
       if (incompleteOrder?.id && !isAdminCreated) {
-        // Keep the record (and its notes) in the archive instead of deleting it
-        await archiveIncomplete(incompleteOrder.id, "ordered", { convertedOrderId: orderId }).catch(() => {});
+        // The customer has ordered: the draft goes for good (no reminder can follow)
+        await deleteIncomplete(incompleteOrder.id).catch(() => {});
         setIncompleteOrders((prev) => prev.filter((item) => item.id !== incompleteOrder.id));
       }
 
@@ -7868,6 +8050,8 @@ ${productNames}
           handleDownloadReceipt={handleDownloadReceipt}
           isDownloadingReceipt={isDownloadingReceipt}
           coupon={{ coupons: couponPool, applied: appliedProductCoupon, code: couponCode, setCode: setCouponCode, error: couponError, apply: (items: any[]) => handleApplyCoupon(items), remove: () => setAppliedProductCoupon(null) }}
+          getProductPrice={getProductPrice}
+          partner={{ lines: landingPartnerLines, add: (pp: any, c?: string, sz?: string) => setLandingPartnerLines((prev) => prev.some((l: any) => l.product?.id === pp.id) ? prev : [...prev, { product: pp, quantity: 1, color: c, size: sz }]), remove: (id: string) => setLandingPartnerLines((prev) => prev.filter((l: any) => l.product?.id !== id)) }}
         />
       </React.Suspense>
     );
@@ -8694,9 +8878,9 @@ ${productNames}
               <p className="text-sm font-bold text-gray-500 animate-pulse font-sans">Loading campaign, please wait...</p>
             </div>
           ) : isCheckoutOpen ? (
-            <CheckoutModal {...{ ALL_DISTRICTS, availableRewardPoints, calculateTotal, checkoutAddress, checkoutDistrict, checkoutDistrictSearch, checkoutItems, checkoutName, checkoutNote, checkoutPhone, checkoutPhoneFocused, getProductPrice, handleConfirmOrder, isApplyingRewardPoints, isCheckoutDistrictOpen, isOrderProcessing, isOrderSuccess, openProductDetails, paymentMethod, setPaymentMethod, removeItem, savedProfiles, setCheckoutAddress, setCheckoutDistrict, setCheckoutDistrictSearch, setCheckoutName, setCheckoutNote, setCheckoutPhone, setCheckoutPhoneFocused, setIsApplyingRewardPoints, setIsCheckoutDistrictOpen, setIsCheckoutOpen, t, toBengaliNumber, updateQuantity, isCheckoutOpen, checkoutFirstName, setCheckoutFirstName, checkoutLastName, setCheckoutLastName, checkoutThana, setCheckoutThana, checkoutEmail, setCheckoutEmail, districtThanaMap, couponCode, setCouponCode, couponError, handleApplyCoupon, appliedCoupon, setAppliedCoupon, deliveryArea, setDeliveryArea, siteConfig }} getDeliveryCharge={(items: any[], area: any, legacy: any) => couponDeliveryCharge(getDeliveryCharge(items, area, legacy), currentCoupon(couponPool, appliedProductCoupon), items)} productCoupon={currentCoupon(couponPool, appliedProductCoupon)} productCouponCut={couponDiscount(checkoutItems, currentCoupon(couponPool, appliedProductCoupon), (it: any) => getProductPrice(it.product, it.quantity))} productCouponApplies={couponApplies(checkoutItems, currentCoupon(couponPool, appliedProductCoupon))} onRemoveProductCoupon={() => setAppliedProductCoupon(null)} />
+            <CheckoutModal {...{ ALL_DISTRICTS, availableRewardPoints, calculateTotal, checkoutAddress, checkoutDistrict, checkoutDistrictSearch, checkoutItems, checkoutName, checkoutNote, checkoutPhone, checkoutPhoneFocused, getProductPrice, handleConfirmOrder, isApplyingRewardPoints, isCheckoutDistrictOpen, isOrderProcessing, isOrderSuccess, openProductDetails, paymentMethod, setPaymentMethod, removeItem, savedProfiles, setCheckoutAddress, setCheckoutDistrict, setCheckoutDistrictSearch, setCheckoutName, setCheckoutNote, setCheckoutPhone, setCheckoutPhoneFocused, setIsApplyingRewardPoints, setIsCheckoutDistrictOpen, setIsCheckoutOpen, t, toBengaliNumber, updateQuantity, isCheckoutOpen, checkoutFirstName, setCheckoutFirstName, checkoutLastName, setCheckoutLastName, checkoutThana, setCheckoutThana, checkoutEmail, setCheckoutEmail, districtThanaMap, couponCode, setCouponCode, couponError, handleApplyCoupon, appliedCoupon, setAppliedCoupon, deliveryArea, setDeliveryArea, siteConfig }} getDeliveryCharge={(items: any[], area: any, legacy: any) => couponDeliveryCharge(getDeliveryCharge(items, area, legacy), currentCoupon(couponPool, appliedProductCoupon), items)} productCoupon={currentCoupon(couponPool, appliedProductCoupon)} productCouponCut={couponDiscount(checkoutItems, currentCoupon(couponPool, appliedProductCoupon), (it: any) => getProductPrice(it.product, it.quantity))} productCouponApplies={couponApplies(checkoutItems, currentCoupon(couponPool, appliedProductCoupon))} onRemoveProductCoupon={() => setAppliedProductCoupon(null)} onAddPartner={(p: any, c?: string, sz?: string) => addToCheckout(p, c, sz, 1)} />
           ) : isProductDetailsOpen && selectedProduct ? (
-            <ProductDetails {...{ products, selectedProduct, setIsProductDetailsOpen, handleLikeProduct, likedProducts, ZoomableImage, modalDisplayImage, setModalDisplayImage, setUserInteractedWithGallery, getProductPrice, tempSelectedQty, colorValError, setTempSelectedColor, setColorValError, tempSelectedColor, sizeValError, setTempSelectedSize, setSizeValError, tempSelectedSize, setTempSelectedQty, Minus, handleInlineOrderSubmit, inlineOrderPhone, setInlineOrderPhone, setInlinePhoneFocused, inlinePhoneFocused, savedProfiles, selectSavedProfile, inlineOrderName, setInlineOrderName, isInlineDistrictOpen, inlineDistrictSearch, inlineOrderDistrict, setInlineDistrictSearch, setIsInlineDistrictOpen, InlineDistrictModal, isInlineThanaOpen, inlineThanaSearch, inlineOrderThana, setInlineThanaSearch, setIsInlineThanaOpen, districtThanaMap, setInlineOrderThana, inlineOrderAddress, setInlineOrderAddress, inlineOrderNote, setInlineOrderNote, availableRewardPoints, isApplyingRewardPoints, setIsApplyingRewardPoints, inlineOrderSuccess, validateSelections, addToCartInternal, siteConfig, isInlineOrderProcessing, getDeliveryCharge, inlineOrderArea, setWholesaleSizeQty, sumValues, wholesaleSizeQty, isInlineDistrictOpenWholesale, inlineDistrictSearchWholesale, ALL_DISTRICTS, setInlineOrderDistrict, setInlineOrderArea, isInlineThanaOpenWholesale, inlineThanaSearchWholesale, cleanLatex, activeReviews, isReviewsLoading, setReviewForm, reviewForm, user, handleReviewImageUpload, submitReview, isSubmittingReview, relatedProducts, t, ProductCard, openProductDetails, handleBuyNow, isProductDetailsOpen, onSupportClick: () => setIsChatOpen(true), inlineCoupon: { coupons: couponPool, applied: appliedProductCoupon, code: couponCode, setCode: setCouponCode, error: couponError, apply: (items: any[]) => handleApplyCoupon(items), remove: () => setAppliedProductCoupon(null) } }} />
+            <ProductDetails {...{ products, selectedProduct, setIsProductDetailsOpen, handleLikeProduct, likedProducts, ZoomableImage, modalDisplayImage, setModalDisplayImage, setUserInteractedWithGallery, getProductPrice, tempSelectedQty, colorValError, setTempSelectedColor, setColorValError, tempSelectedColor, sizeValError, setTempSelectedSize, setSizeValError, tempSelectedSize, setTempSelectedQty, Minus, handleInlineOrderSubmit, inlineOrderPhone, setInlineOrderPhone, setInlinePhoneFocused, inlinePhoneFocused, savedProfiles, selectSavedProfile, inlineOrderName, setInlineOrderName, isInlineDistrictOpen, inlineDistrictSearch, inlineOrderDistrict, setInlineDistrictSearch, setIsInlineDistrictOpen, InlineDistrictModal, isInlineThanaOpen, inlineThanaSearch, inlineOrderThana, setInlineThanaSearch, setIsInlineThanaOpen, districtThanaMap, setInlineOrderThana, inlineOrderAddress, setInlineOrderAddress, inlineOrderNote, setInlineOrderNote, availableRewardPoints, isApplyingRewardPoints, setIsApplyingRewardPoints, inlineOrderSuccess, validateSelections, addToCartInternal, siteConfig, isInlineOrderProcessing, getDeliveryCharge, inlineOrderArea, setWholesaleSizeQty, sumValues, wholesaleSizeQty, isInlineDistrictOpenWholesale, inlineDistrictSearchWholesale, ALL_DISTRICTS, setInlineOrderDistrict, setInlineOrderArea, isInlineThanaOpenWholesale, inlineThanaSearchWholesale, cleanLatex, activeReviews, isReviewsLoading, setReviewForm, reviewForm, user, handleReviewImageUpload, submitReview, isSubmittingReview, relatedProducts, t, ProductCard, openProductDetails, handleBuyNow, isProductDetailsOpen, onSupportClick: () => setIsChatOpen(true), inlineCoupon: { coupons: couponPool, applied: appliedProductCoupon, code: couponCode, setCode: setCouponCode, error: couponError, apply: (items: any[]) => handleApplyCoupon(items), remove: () => setAppliedProductCoupon(null) }, inlinePartner: { lines: inlinePartnerLines, add: (pp: any, c?: string, sz?: string) => setInlinePartnerLines((prev) => prev.some((l: any) => l.product?.id === pp.id) ? prev : [...prev, { product: pp, quantity: 1, color: c, size: sz }]), remove: (id: string) => setInlinePartnerLines((prev) => prev.filter((l: any) => l.product?.id !== id)) } }} />
           ) : (
             <>
               <h1 className="sr-only">
@@ -8844,7 +9028,7 @@ ${productNames}
                     Delivery Charge
                   </p>
                   <p className="text-[11px] font-medium text-muted leading-snug mt-0.5">
-                    Inside Dhaka ৳80 | Outside ৳120
+                    Inside Dhaka ৳70 | Outside ৳130
                   </p>
                 </div>
               </button>

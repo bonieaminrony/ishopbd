@@ -1,3 +1,4 @@
+import { findFreeDeliveryPair } from '../utils/freeDeliveryPartners';
 import { orderPriceProblems } from '../utils/orderPriceCheck';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
@@ -276,7 +277,11 @@ export default function OrderDetailsModal({
   };
 
   const handleEditAreaSwitch = (nextArea: 'inside' | 'outside') => {
-    const suggested = computeSuggestedDeliveryCharge(
+    // Free-delivery partner products still together in the order: delivery stays ৳0
+    const partnerPair = findFreeDeliveryPair(
+      displayItems.map((it: any) => ({ product: it?.product?.id ? it.product : { id: it?.productId || it?.id } })),
+    );
+    const suggested = partnerPair ? 0 : computeSuggestedDeliveryCharge(
       displayItems.map((it: any) => ({
         quantity: Math.max(1, Number(it?.quantity) || 1),
         weight: it?.product?.weight ?? it?.weight ?? 0,
@@ -1207,7 +1212,12 @@ export default function OrderDetailsModal({
 
             {/* ডেলিভারি চার্জ */}
             <div className={`flex justify-between items-center text-gray-700 border-b border-gray-200 ${isEditingOrder ? "pb-2.5" : "pb-4"}`}>
-              <span className="text-xs font-bold text-gray-900">ডেলিভারি চার্জ</span>
+              <div className="min-w-0">
+                <span className="text-xs font-bold text-gray-900">ডেলিভারি চার্জ</span>
+                {selectedOrderForDetails.freeDeliveryOffer && (
+                  <p className="text-[10px] font-bold text-emerald-700 break-words">ফ্রি ডেলিভারি অফার: {selectedOrderForDetails.freeDeliveryOffer}</p>
+                )}
+              </div>
               <div className="flex items-center gap-2">
                 <span className="text-sm font-bold text-gray-500">৳</span>
                 <input

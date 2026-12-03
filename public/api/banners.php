@@ -1,4 +1,23 @@
 <?php
+
+/**
+ * Pictures kept inside a banner as text become a short /api/embedded-image.php link (the cache
+ * file keeps the full data; only the answer to the browser gets lighter).
+ */
+function bannersWithImageLinks($json) {
+    $list = json_decode((string)$json, true);
+    if (!is_array($list)) return (string)$json;
+    foreach ($list as $i => $b) {
+        if (!is_array($b) || empty($b['id'])) continue;
+        foreach (['image', 'mobileImage', 'desktopImage'] as $f) {
+            if (!empty($b[$f]) && is_string($b[$f]) && strpos($b[$f], 'data:image') === 0) {
+                $v = substr(md5(strlen($b[$f]) . substr($b[$f], 0, 4096) . substr($b[$f], -4096)), 0, 12);
+                $list[$i][$f] = '/api/embedded-image.php?t=banner&id=' . rawurlencode((string)$b['id']) . '&f=' . $f . '&v=' . $v;
+            }
+        }
+    }
+    return json_encode($list, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+}
 /**
  * i SHOP BD - Fresh Dynamic Banners API (PHP Parity)
  * Prevents stale hero banners on direct links / first-time visits.
@@ -76,7 +95,7 @@ if (file_exists($cacheFile) && (time() - filemtime($cacheFile)) < $cacheTime) {
             http_response_code(304);
             exit(0);
         }
-        echo $cached;
+        echo bannersWithImageLinks($cached);
         exit(0);
     }
 }
@@ -145,7 +164,7 @@ if (count($banners) > 0) {
     @file_put_contents($cacheFile, $jsonOut);
     $etag = '"' . md5($jsonOut) . '"';
     header("ETag: $etag");
-    echo $jsonOut;
+    echo bannersWithImageLinks($jsonOut);
     exit(0);
 }
 
@@ -155,7 +174,7 @@ if (file_exists($cacheFile)) {
     if ($stale && strlen($stale) > 10) {
         $etag = '"' . md5($stale) . '"';
         header("ETag: $etag");
-        echo $stale;
+        echo bannersWithImageLinks($stale);
         exit(0);
     }
 }

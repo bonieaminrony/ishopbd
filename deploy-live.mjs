@@ -48,6 +48,27 @@ async function createClient(preferredPassword = null) {
   throw new Error('All FTP connection attempts failed.');
 }
 
+/** Uploads to "<name>.uploading" and then renames it into place, so the live file is never half written. */
+async function uploadFileAtomic(clientContext, localPath, remotePath) {
+  // Keep the extension (index.uploading.php) so the half-uploaded copy is never served as text
+  const ext = path.posix.extname(remotePath);
+  const temp = `${remotePath.slice(0, remotePath.length - ext.length)}.uploading${ext}`;
+  await uploadFileSafe(clientContext, localPath, temp);
+  try {
+    try {
+      await clientContext.client.rename(temp, remotePath);
+    } catch {
+      // Some servers won't rename over an existing file
+      await clientContext.client.remove(remotePath).catch(() => {});
+      await clientContext.client.rename(temp, remotePath);
+    }
+  } catch (err) {
+    console.log(`⚠️ Rename failed for ${remotePath} (${err.message}); uploading directly instead`);
+    await uploadFileSafe(clientContext, localPath, remotePath);
+    await clientContext.client.remove(temp).catch(() => {});
+  }
+}
+
 async function uploadFileSafe(clientContext, localPath, remotePath, maxRetries = 3) {
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
@@ -147,10 +168,9 @@ async function deploy() {
       console.log('✅ service-account.json securely uploaded outside public_html!');
     }
 
-    // 3. Upload index.html
-    console.log('📤 Uploading dist/index.html...');
-    await uploadFileSafe(clientContext, path.join(__dirname, 'dist', 'index.html'), `${REMOTE_DIR}/index.html`);
-    console.log('✅ index.html uploaded!');
+    // 3. index.html is uploaded at the end (step 8): it names the new JS/CSS files, so it must
+    //    only go live once those files are on the server. Uploading it first broke the shop
+    //    for every visitor while the assets were still uploading (and for good if one failed).
 
     // 4. Upload server.cjs
     console.log('📤 Uploading dist/server.cjs...');
@@ -188,11 +208,15 @@ async function deploy() {
       console.log('✅ uploads folder uploaded!');
     }
 
-    // 8. Upload .htaccess and index.php / app.php
+    // 8. The page itself, last: index.html (names the new assets) and index.php / app.php.
+    //    Each goes up under a temporary name and is then renamed, so nobody gets half a file.
+    console.log('📤 Uploading dist/index.html (after the assets)...');
+    await uploadFileAtomic(clientContext, path.join(__dirname, 'dist', 'index.html'), `${REMOTE_DIR}/index.html`);
+    console.log('✅ index.html uploaded!');
     if (fs.existsSync(path.join(__dirname, 'public', 'index.php'))) {
       console.log('📤 Uploading public/index.php...');
-      await uploadFileSafe(clientContext, path.join(__dirname, 'public', 'index.php'), `${REMOTE_DIR}/index.php`);
-      await uploadFileSafe(clientContext, path.join(__dirname, 'public', 'index.php'), `${REMOTE_DIR}/app.php`);
+      await uploadFileAtomic(clientContext, path.join(__dirname, 'public', 'index.php'), `${REMOTE_DIR}/index.php`);
+      await uploadFileAtomic(clientContext, path.join(__dirname, 'public', 'index.php'), `${REMOTE_DIR}/app.php`);
       console.log('✅ index.php & app.php uploaded!');
     }
 

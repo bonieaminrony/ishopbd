@@ -71,10 +71,8 @@ describe('incomplete orders: archive instead of delete', () => {
     writes.length = 0;
   });
 
-  it('has no delete button; archiving writes archived=true with the reason', async () => {
+  it('archiving writes archived=true with the reason (nothing is deleted)', async () => {
     render(<AdminIncompleteOrdersTab {...baseProps} incompleteOrders={[live]} orderHistory={[]} />);
-    expect(screen.queryByTitle(/Delete/i)).toBeNull();
-    expect(screen.queryByText('মুছুন')).toBeNull();
 
     fireEvent.click(screen.getAllByRole('button', { name: /আর্কাইভ$/ })[0]);
     fireEvent.click(screen.getByRole('radio', { name: 'ফোন ধরেনি' }));
@@ -112,13 +110,39 @@ describe('incomplete orders: archive instead of delete', () => {
     expect(writes.find((x) => x.path === 'incomplete_orders/inc-arch-1')?.data).toMatchObject({ archived: false });
   });
 
-  it('a customer who already ordered is archived, not deleted', async () => {
+  it('a manual delete asks first, then deletes for good', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<AdminIncompleteOrdersTab {...baseProps} incompleteOrders={[live]} orderHistory={[]} />);
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole('button', { name: /মুছুন$/ })[0]);
+    });
+    expect(confirm).toHaveBeenCalled();
+    expect(writes.some((x) => x.path === 'incomplete_orders/inc-live-1' && x.deleted)).toBe(true);
+    confirm.mockRestore();
+  });
+
+  it('a customer who has ordered since: the draft is deleted for good', async () => {
     const order = { id: 'ORD9', customerPhone: '01722222222', status: 'pending', items: [{ product: { id: 'p2', name: 'Koti' } }], createdAt: { seconds: 1_800_000_100 } };
     await act(async () => {
       render(<AdminIncompleteOrdersTab {...baseProps} incompleteOrders={[live]} orderHistory={[order]} />);
     });
-    const w = writes.find((x) => x.path === 'incomplete_orders/inc-live-1');
-    expect(w?.data).toMatchObject({ archived: true, archiveReason: 'ordered', convertedOrderId: 'ORD9' });
-    expect(writes.some((x) => x.deleted)).toBe(false);
+    expect(writes.some((x) => x.path === 'incomplete_orders/inc-live-1' && x.deleted)).toBe(true);
+    expect(writes.some((x) => x.path === 'incomplete_orders/inc-live-1' && x.data?.archived)).toBe(false);
+  });
+});
+
+import { orderPlacedAfterDraft } from '../utils/incompleteArchive';
+
+describe('drafts of customers who have ordered', () => {
+  const draft = { phone: '01711111111', updatedAt: { seconds: 1_800_000_000 } };
+  const at = (s: number) => ({ seconds: s });
+  it('finds an order placed after the draft, by the same number spelled any way', () => {
+    expect(orderPlacedAfterDraft(draft, [{ customerPhone: '+8801711111111', createdAt: at(1_800_000_100) }])).toBeTruthy();
+    expect(orderPlacedAfterDraft(draft, [{ customerPhone: '01711111111', createdAt: at(1_800_000_000 - 300) }])).toBeTruthy(); // same moment
+  });
+  it('keeps a draft started after the order, or of someone else', () => {
+    expect(orderPlacedAfterDraft(draft, [{ customerPhone: '01711111111', createdAt: at(1_800_000_000 - 7200) }])).toBeNull();
+    expect(orderPlacedAfterDraft(draft, [{ customerPhone: '01811111111', createdAt: at(1_800_000_100) }])).toBeNull();
+    expect(orderPlacedAfterDraft(draft, [{ customerPhone: '01711111111', createdAt: at(1_800_000_100), deleted: true }])).toBeNull();
   });
 });

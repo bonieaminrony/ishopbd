@@ -1,3 +1,5 @@
+import { typingBdPhone } from '../utils/bdPhone';
+import FreeDeliveryPartnerOffer from './FreeDeliveryPartnerOffer';
 import React from 'react';
 import { couponLabel } from '../utils/coupons';
 import { motion } from 'motion/react';
@@ -63,6 +65,8 @@ export interface CheckoutModalProps {
   deliveryArea?: any;
   setDeliveryArea?: any;
   getDeliveryCharge?: any;
+  /** Adds a free-delivery partner product to this checkout */
+  onAddPartner?: (product: any, color?: string, size?: string) => void;
 }
 
 export default function CheckoutModal(props: CheckoutModalProps) {
@@ -126,6 +130,7 @@ export default function CheckoutModal(props: CheckoutModalProps) {
     deliveryArea,
     setDeliveryArea,
     getDeliveryCharge,
+    onAddPartner,
   } = props;
 
   if (!isCheckoutOpen) return null;
@@ -447,6 +452,15 @@ export default function CheckoutModal(props: CheckoutModalProps) {
                     Shipping & Billing
                   </h2>
                 </div>
+
+                {onAddPartner && (
+                  <FreeDeliveryPartnerOffer
+                    lines={checkoutItems}
+                    onAdd={onAddPartner}
+                    getPrice={(p: any) => getProductPrice(p, 1)}
+                    className="mb-5"
+                  />
+                )}
                 
                 <form id="checkout-form" onSubmit={handleConfirmOrder} className="space-y-4">
                   
@@ -476,7 +490,7 @@ export default function CheckoutModal(props: CheckoutModalProps) {
                         autoComplete="tel"
                         placeholder="01XXXXXXXXX *"
                         value={checkoutPhone}
-                        onChange={(e) => setCheckoutPhone(e.target.value)}
+                        onChange={(e) => setCheckoutPhone(typingBdPhone(e.target.value))}
                         onFocus={() => setCheckoutPhoneFocused(true)}
                         onBlur={() => setTimeout(() => setCheckoutPhoneFocused(false), 250)}
                         className="w-full bg-white border border-gray-200 rounded-xl px-3.5 py-2.5 text-base sm:text-xs focus:border-primary focus:ring-2 focus:ring-primary/5 outline-none transition-all placeholder:text-gray-400 font-medium"
@@ -487,7 +501,7 @@ export default function CheckoutModal(props: CheckoutModalProps) {
                             <div
                               key={index}
                               onMouseDown={() => {
-                                setCheckoutPhone(profile.phone);
+                                setCheckoutPhone(typingBdPhone(profile.phone));
                                 setCheckoutName(profile.name || "");
                                 setCheckoutFirstName(profile.name || "");
                                 if (profile.district) {

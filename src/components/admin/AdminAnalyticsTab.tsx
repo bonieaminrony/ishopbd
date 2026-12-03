@@ -154,6 +154,7 @@ export default function AdminAnalyticsTab({ orderHistory = [], onNavigateToOrder
   }, [range]);
   const [daily, setDaily] = useState<any[]>([]);
   const [recent, setRecent] = useState<any[]>([]);
+  const [bootReports, setBootReports] = useState<any[]>([]);
   const [realtime, setRealtime] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
@@ -191,6 +192,13 @@ export default function AdminAnalyticsTab({ orderHistory = [], onNavigateToOrder
         setRealtime(res.data.realtime || null);
         setLastRefreshedAt(new Date());
       }
+      // Phones where the site did not start (old in-app browsers etc.)
+      axios
+        .get('/api/boot-error', { timeout: 10000, headers })
+        .then((r) => {
+          if (r.data?.success && Array.isArray(r.data.reports)) setBootReports(r.data.reports);
+        })
+        .catch(() => {});
     } catch {
       // keep the last numbers on screen
     } finally {
@@ -605,6 +613,44 @@ export default function AdminAnalyticsTab({ orderHistory = [], onNavigateToOrder
         )}
       </div>
 
+      {/* Phones where the site did not start */}
+      {bootReports.length > 0 && (
+        <div className="bg-white border border-gray-200 rounded-2xl p-4 md:p-5">
+          <div className="flex items-baseline justify-between gap-3 mb-1">
+            <h3 className="text-sm md:text-base font-extrabold text-gray-900">পেজ লোড সমস্যা</h3>
+            <span className="text-xs text-gray-500 price-num shrink-0">{fmt(bootReports.length)} টি রিপোর্ট</span>
+          </div>
+          <p className="text-xs text-gray-500 mb-3">যেসব ফোনে সাইট ১৫ সেকেন্ডের মধ্যে চালু হয়নি (যেমন YouTube / Facebook-এর ভেতরের ব্রাউজার)।</p>
+          <div className="min-w-0">
+            {bootReports.slice(0, 15).map((r: any, i: number) => (
+              <div key={i} className="py-2 border-b border-gray-100 text-xs min-w-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-bold text-gray-800 shrink-0">{describeBrowser(r.ua)}</span>
+                  <span
+                    className={`shrink-0 px-1.5 py-0.5 rounded-md font-bold ${
+                      r.kind === 'started-late' || r.kind === 'auto-reload' ? 'bg-gray-100 text-gray-600' : 'bg-red-50 text-red-700'
+                    }`}
+                  >
+                    {r.kind === 'started-late'
+                      ? `দেরিতে চালু (${r.secs}s)`
+                      : r.kind === 'auto-reload'
+                        ? 'ফাইল আসেনি, নিজে রিলোড হলো'
+                        : r.kind === 'error'
+                          ? 'চালু হয়নি (এরর)'
+                          : 'চালু হয়নি'}
+                  </span>
+                  <span className="text-gray-500 truncate flex-1 min-w-0">{r.url || '/'}</span>
+                  <span className="text-gray-400 shrink-0 whitespace-nowrap">{r.t ? timeAgo(r.t) : ''}</span>
+                </div>
+                {Array.isArray(r.errors) && r.errors.length > 0 && (
+                  <div className="mt-1 text-gray-500 break-all line-clamp-2">{r.errors.join(' · ')}</div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Latest visits */}
       <div className="bg-white border border-gray-200 rounded-2xl p-4 md:p-5">
         <h3 className="text-sm md:text-base font-extrabold text-gray-900 mb-3">সর্বশেষ ভিজিট</h3>
@@ -632,6 +678,28 @@ export default function AdminAnalyticsTab({ orderHistory = [], onNavigateToOrder
       </div>
     </div>
   );
+}
+
+/** Short name for the phone browser in a start-up report, e.g. "YouTube · Android WebView 79". */
+function describeBrowser(ua: string = ''): string {
+  const app = /youtube/i.test(ua)
+    ? 'YouTube'
+    : /FBAN|FBAV|FB_IAB/i.test(ua)
+      ? 'Facebook'
+      : /Instagram/i.test(ua)
+        ? 'Instagram'
+        : /musical_ly|TikTok|BytedanceWebview/i.test(ua)
+          ? 'TikTok'
+          : /Messenger/i.test(ua)
+            ? 'Messenger'
+            : '';
+  const chrome = /Chrome\/(\d+)/.exec(ua);
+  const ios = /OS (\d+)[_.](\d+)/.exec(ua);
+  let engine = '';
+  if (/iPhone|iPad/i.test(ua)) engine = ios ? `iOS ${ios[1]}.${ios[2]}` : 'iOS';
+  else if (chrome) engine = `${/; wv\)/.test(ua) ? 'Android WebView' : 'Chrome'} ${chrome[1]}`;
+  else engine = ua.slice(0, 40);
+  return app ? `${app} · ${engine}` : engine;
 }
 
 function TrendChart({

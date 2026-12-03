@@ -59,6 +59,10 @@ $url = function ($loc, $lastmod = null, $images = []) use ($x) {
 };
 
 $url(SEO_SITE_URL . '/', $latest);
+// Policy pages (about, privacy, refund, terms)
+foreach ((json_decode((string)@file_get_contents(__DIR__ . '/policies.json'), true) ?: []) as $pol) {
+    if (!empty($pol['path'])) $url(SEO_SITE_URL . $pol['path']);
+}
 
 foreach (seoPublishedCategories($products) as $c) {
     $url(SEO_SITE_URL . seoCategoryPath($c), $byCategory[$c] ?? null);

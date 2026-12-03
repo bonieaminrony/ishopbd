@@ -66,3 +66,12 @@ export function prepareCampaignForSave(draft: CampaignDraft | null | undefined, 
     },
   };
 }
+
+/** Makes the server drop its copy of the campaigns after an admin change, so links update at once. */
+export function clearCampaignsServerCopy(): void {
+  try {
+    fetch('/api/campaigns', { method: 'POST', keepalive: true }).catch(() => {});
+  } catch {
+    /* the copy renews itself within 10 minutes anyway */
+  }
+}

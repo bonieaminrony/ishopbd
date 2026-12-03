@@ -1,3 +1,4 @@
+import FreeDeliveryPartnersField from './FreeDeliveryPartnersField';
 import React from 'react';
 import SizeChartEditor from './SizeChartEditor';
 import { createPortal } from 'react-dom';
@@ -1546,6 +1547,11 @@ export default function AdminProductsTab({
                     * If set (e.g. 50, 60 or 100 BDT), this flat fee applies nationwide regardless of delivery location.
                   </p>
                 </div>
+                <FreeDeliveryPartnersField
+                  product={editingProduct}
+                  products={products}
+                  onChange={(patch) => setEditingProduct((prev: any) => ({ ...(prev || {}), ...patch }))}
+                />
                 <label htmlFor="isComingSoonCheck" className="flex items-center gap-3 py-2 px-3 rounded-xl hover:bg-gray-50 cursor-pointer group transition-all">
                   <input
                     type="checkbox"

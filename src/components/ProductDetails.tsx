@@ -64,6 +64,7 @@ export interface ProductDetailsProps {
   siteConfig: any;
   isInlineOrderProcessing: any;
   getDeliveryCharge: any;
+  inlinePartner?: any;
   inlineOrderArea: any;
   setWholesaleSizeQty: any;
   sumValues: any;
@@ -153,6 +154,7 @@ export default function ProductDetails(props: ProductDetailsProps) {
     siteConfig,
     isInlineOrderProcessing,
     getDeliveryCharge,
+    inlinePartner,
     inlineOrderArea,
     setWholesaleSizeQty,
     sumValues,
@@ -856,6 +858,7 @@ export default function ProductDetails(props: ProductDetailsProps) {
                     isProcessing={Boolean(isInlineOrderProcessing)}
                     onSupportClick={onSupportClick}
                     coupon={inlineCoupon}
+                    partner={inlinePartner}
                     wholesaleMismatch={Boolean(selectedProduct.wholesaleTiers?.some((tier: any) => tempSelectedQty >= tier.minQty)) && sumValues(wholesaleSizeQty) !== tempSelectedQty}
                   />
               </div>

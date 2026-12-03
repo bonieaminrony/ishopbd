@@ -57,15 +57,15 @@ export function formatSchemaDate(value: unknown, fallbackYear = new Date().getUT
 
 /**
  * Computes the base shipping fee in BDT matching store policy (free delivery = 0,
- * otherwise inside-Dhaka weight-based starting tariff: 80 BDT up to 1kg + 20 BDT/extra kg).
+ * otherwise inside-Dhaka weight-based starting tariff: 70 BDT up to 1kg + 20 BDT/extra kg).
  */
 export function computeOfferShippingRateBdt(isFreeDelivery?: boolean, weight?: number): number {
   if (isFreeDelivery) return 0;
   const numericWeight = Number(weight || 0);
   if (!Number.isFinite(numericWeight) || numericWeight <= 1) {
-    return 80;
+    return 70;
   }
-  return 80 + (Math.ceil(numericWeight) - 1) * 20;
+  return 70 + (Math.ceil(numericWeight) - 1) * 20;
 }
 
 /**
